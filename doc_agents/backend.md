@@ -56,17 +56,19 @@ Multipart (limite 5MB checado manualmente via `UploadedFile.size()` — acima di
 Retorna comandos pendentes (`action`, `channel`) para aquele `device_id` e **marca todos como consumidos nessa mesma chamada** — não há confirmação de execução vindo do dispositivo, é fire-and-forget.
 
 ### `GET /api/devices/:deviceId/config`
-Retorna, por canal, `moisture_min`/`moisture_max`/`auto_water`, `light_min`/`light_start_min`/`light_end_min`/`auto_light`, a calibração (`soil_raw_*`, `light_raw_*`, omitida se não feita) e `now_min` (hora local do servidor, que é o relógio das lâmpadas), a partir da tabela `plants` — é assim que o toggle "Auto" e a edição de limiares do dashboard chegam ao ESP32 (ver `doc_agents/firmware-plant-node.md`).
+Retorna, por canal, `moisture_min`/`moisture_max`, `has_soil_sensor`/`has_light_sensor`, `water_mode` (e `auto_water`, para firmware antigo), a programação (`water_time_min`, `water_time2_min`, `water_every_days`, `water_seconds`, `water_since`, `water_start_day`), `light_min`/`light_start_min`/`light_end_min`, `lamp_mode` (`auto`/`schedule`/`on`/`off`; `on` volta para `lamp_return_mode` após 12 h em `expireManualLamps()`), a calibração (`soil_raw_*`, `light_raw_*`, omitida se não feita) e `now_local_min` (hora local do servidor, que é o relógio das lâmpadas e da rega programada), a partir da tabela `plants` — é assim que o toggle "Auto" e a edição de limiares do dashboard chegam ao ESP32 (ver `doc_agents/firmware-plant-node.md`).
+
+Todo `PATCH` de planta enfileira o comando `refresh_config` (no máximo um pendente por dispositivo) para o ESP32 buscar a config no próximo poll.
 
 ### `POST /api/plants/:id/water-now`
-Só enfileira uma linha em `commands`; não fala com o dispositivo diretamente (não há conexão persistente com o ESP32).
+Responde `409` se o vaso não tem bomba. Só enfileira uma linha em `commands`; não fala com o dispositivo diretamente (não há conexão persistente com o ESP32).
 
 ### `PlantsController`
 CRUD padrão + `GET /:id/history?hours=N` (default 48, **limitado a `MAX_HISTORY_HOURS` = 720 horas/30 dias** — valores maiores, negativos ou não numéricos são normalizados em vez de dar erro) + `GET /:id/events` (últimos 50) + `GET /:id/waterings` (últimas 50; `moisture_later` é a primeira leitura entre 10 e 60 min depois) + `POST /:id/calibrate` (`{point: dry|wet|dark|bright}` grava a última leitura bruta, de no máximo 3 min, como extremo do sensor; `409` sem leitura recente ou se os dois pontos forem quase iguais). Faixas inválidas (mín. ≥ máx., janela de luz invertida) respondem `400`. `POST /` com `(device_id, channel)` já existente responde `409` com mensagem clara (captura `Database.DbException` com `sqliteErrorCode == "SQLITE_CONSTRAINT_UNIQUE"`) em vez de deixar o erro cru subir. `DELETE /:id` — como `readings`/`events` têm `ON DELETE CASCADE` e `photos.plant_id` tem `ON DELETE SET NULL`, apagar uma planta apaga seu histórico de leituras/eventos mas **as fotos permanecem no disco e no banco**, só perdem o vínculo.
 
 ## Modelo de dados (`src/main/resources/schema.sql`)
 
-- `plants` — identidade real é `(device_id, channel)` (UNIQUE constraint), não o nome.
+- `plants` — cada linha é um vaso, com seus equipamentos (`has_*`) e ajustes; os padrões e a validação ficam em `PlantsController.DEFAULTS`/`validate()`. Identidade real é `(device_id, channel)` (UNIQUE constraint), não o nome.
 - `readings` — série temporal por `plant_id`.
 - `waterings` — uma linha por ciclo de bomba; segue a retenção de `events`.
 - Coluna nova em tabela existente: além do `schema.sql`, incluir em `Database.ADDED_COLUMNS`, que faz o `ALTER TABLE` nos bancos já criados.

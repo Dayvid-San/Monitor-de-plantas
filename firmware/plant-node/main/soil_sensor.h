@@ -4,7 +4,8 @@
 
 esp_err_t soil_sensor_init(void);
 
-// Leitura bruta (0-4095, média de algumas amostras) de um sensor de umidade ou LDR, ou -1 em erro.
+// Leitura bruta (0-4095, média de algumas amostras) de um sensor de umidade ou LDR, ou -1 em erro
+// ou se o vaso não tem o sensor (NO_SENSOR).
 int sensor_read_raw(adc_channel_t channel);
 
 // Converte a leitura bruta em % (0-100) dados os brutos calibrados de 0% e de 100%.

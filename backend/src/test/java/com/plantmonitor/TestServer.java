@@ -45,6 +45,12 @@ final class TestServer implements AutoCloseable {
         return send(b, headers);
     }
 
+    Response patchJson(String path, Object body) throws Exception {
+        return send(HttpRequest.newBuilder(URI.create(base + path))
+            .header("Content-Type", "application/json")
+            .method("PATCH", HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body))));
+    }
+
     Response postPhoto(String cameraId, byte[] jpeg, String... headers) throws Exception {
         String boundary = "----plant" + System.nanoTime();
         ByteArrayOutputStream out = new ByteArrayOutputStream();

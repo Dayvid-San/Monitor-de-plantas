@@ -6,8 +6,11 @@ import io.javalin.Javalin;
 import io.javalin.http.Context;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /** Porte de routes/plants.js — CRUD de plantas para o dashboard. */
 public class PlantsController {
@@ -25,6 +28,7 @@ public class PlantsController {
     }
 
     private static void list(Context ctx) {
+        CommandsController.expireManualLamps();
         List<Map<String, Object>> plants = Database.queryAll("SELECT * FROM plants ORDER BY name");
         for (Map<String, Object> plant : plants) {
             long id = JsonUtil.asLong(plant.get("id"));
@@ -48,31 +52,24 @@ public class PlantsController {
             return;
         }
 
-        String species = (String) body.get("species");
-        int moistureMin = body.get("moisture_min") != null ? JsonUtil.asInt(body.get("moisture_min")) : 30;
-        int moistureMax = body.get("moisture_max") != null ? JsonUtil.asInt(body.get("moisture_max")) : 70;
-        boolean autoWater = body.get("auto_water") == null || JsonUtil.asBool(body.get("auto_water"));
-
-        Map<String, Object> needs = new HashMap<>(DEFAULT_LIGHT);
-        needs.put("moisture_min", moistureMin);
-        needs.put("moisture_max", moistureMax);
-        for (String field : DEFAULT_LIGHT.keySet()) {
-            if (body.get(field) != null) needs.put(field, body.get(field));
-        }
-        String invalid = validateNeeds(needs);
+        Map<String, Object> row = new LinkedHashMap<>(DEFAULTS);
+        row.putAll(readSettings(body));
+        String invalid = validate(row, row.keySet());
         if (invalid != null) {
             ctx.status(400).json(Map.of("error", invalid));
             return;
         }
-        boolean autoLight = JsonUtil.asBool(body.get("auto_light"));
+        row.put("name", name);
+        row.put("species", body.get("species"));
+        row.put("device_id", deviceId);
+        row.put("channel", channel);
+        row.putAll(scheduleAnchor(row));
 
         long id;
         try {
             id = Database.update(
-                "INSERT INTO plants (name, species, device_id, channel, moisture_min, moisture_max, auto_water, " +
-                "light_min, light_start_min, light_end_min, auto_light) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                name, species, deviceId, channel, moistureMin, moistureMax, autoWater ? 1 : 0,
-                needs.get("light_min"), needs.get("light_start_min"), needs.get("light_end_min"), autoLight ? 1 : 0);
+                "INSERT INTO plants (" + String.join(", ", row.keySet()) + ", lamp_mode_at) VALUES (" +
+                "?, ".repeat(row.size()) + "datetime('now'))", row.values().toArray());
         } catch (Database.DbException e) {
             if ("SQLITE_CONSTRAINT_UNIQUE".equals(e.sqliteErrorCode)) {
                 ctx.status(409).json(Map.of("error", "Já existe uma planta cadastrada em \"" + deviceId + "\" canal " + channel));
@@ -94,28 +91,30 @@ public class PlantsController {
         }
 
         Map<String, Object> body = ctx.bodyAsClass(Map.class);
-        Map<String, Object> updates = new HashMap<>();
-        for (String field : new String[]{"name", "species", "moisture_min", "moisture_max", "auto_water",
-                "light_min", "light_start_min", "light_end_min", "auto_light"}) {
-            if (body.containsKey(field)) {
-                Object value = body.get(field);
-                updates.put(field, field.startsWith("auto_") ? (JsonUtil.asBool(value) ? 1 : 0) : value);
-            }
+        Map<String, Object> updates = readSettings(body);
+        for (String field : new String[]{"name", "species"}) {
+            if (body.containsKey(field)) updates.put(field, body.get(field));
         }
         if (updates.isEmpty()) {
             ctx.status(400).json(Map.of("error", "Nenhum campo válido para atualizar"));
             return;
         }
 
-        Map<String, Object> needs = new HashMap<>(plant);
-        needs.putAll(updates);
-        // só quando a faixa muda: planta antiga com faixa inválida ainda pode ser renomeada ou desligada
-        boolean needsChanged = updates.keySet().stream().anyMatch(f -> f.startsWith("moisture_") || f.startsWith("light_"));
-        String invalid = needsChanged ? validateNeeds(needs) : null;
+        // o formulário manda tudo: só o que mudou de fato conta (não reinicia horários à toa)
+        updates.entrySet().removeIf(e -> Objects.equals(e.getValue(), plant.get(e.getKey())));
+        if (updates.isEmpty()) {
+            ctx.json(plant);
+            return;
+        }
+        Map<String, Object> merged = new HashMap<>(plant);
+        merged.putAll(updates);
+        String invalid = validate(merged, updates.keySet());
         if (invalid != null) {
             ctx.status(400).json(Map.of("error", invalid));
             return;
         }
+        if (updates.keySet().stream().anyMatch(SCHEDULE_FIELDS::contains)) updates.putAll(scheduleAnchor(merged));
+        if ("on".equals(updates.get("lamp_mode"))) updates.put("lamp_return_mode", plant.get("lamp_mode"));
 
         StringBuilder setClause = new StringBuilder();
         Object[] params = new Object[updates.size() + 1];
@@ -127,7 +126,9 @@ public class PlantsController {
         }
         params[i] = id;
 
+        if (updates.containsKey("lamp_mode")) setClause.append(", lamp_mode_at = datetime('now')");
         Database.update("UPDATE plants SET " + setClause + " WHERE id = ?", params);
+        CommandsController.requestConfigRefresh(plant);
         ctx.json(Database.queryOne("SELECT * FROM plants WHERE id = ?", id));
     }
 
@@ -207,20 +208,85 @@ public class PlantsController {
         ctx.json(Database.queryOne("SELECT * FROM plants WHERE id = ?", id));
     }
 
-    private static final Map<String, Object> DEFAULT_LIGHT =
-        Map.of("light_min", 40, "light_start_min", 420, "light_end_min", 1140);
+    /** O que cada vaso tem e precisa; vale para POST e PATCH. */
+    private static final Map<String, Object> DEFAULTS = new LinkedHashMap<>();
+    static {
+        DEFAULTS.put("has_soil_sensor", 1);
+        DEFAULTS.put("has_pump", 1);
+        DEFAULTS.put("has_light_sensor", 1);
+        DEFAULTS.put("has_lamp", 0);
+        DEFAULTS.put("has_camera", 1);
+        DEFAULTS.put("moisture_min", 30);
+        DEFAULTS.put("moisture_max", 70);
+        DEFAULTS.put("water_mode", "moisture");
+        DEFAULTS.put("water_time_min", 480);
+        DEFAULTS.put("water_time2_min", null);
+        DEFAULTS.put("water_every_days", 1);
+        DEFAULTS.put("water_seconds", 5);
+        DEFAULTS.put("light_min", 40);
+        DEFAULTS.put("light_start_min", 420);
+        DEFAULTS.put("light_end_min", 1140);
+        DEFAULTS.put("lamp_mode", "off");
+    }
+    private static final Set<String> SCHEDULE_FIELDS = Set.of("water_mode", "water_time_min", "water_time2_min", "water_every_days");
+    private static final Set<String> WATER_MODES = Set.of("moisture", "schedule", "manual");
+    private static final Set<String> LAMP_MODES = Set.of("auto", "schedule", "on", "off");
 
-    /** Mensagem de erro, ou null se as faixas fazem sentido (o firmware confia nelas). */
-    private static String validateNeeds(Map<String, Object> n) {
-        for (String f : new String[]{"moisture_min", "moisture_max", "light_min", "light_start_min", "light_end_min"}) {
-            if (!(n.get(f) instanceof Integer)) return f + " precisa ser um número inteiro";
+    private static Map<String, Object> readSettings(Map<String, Object> body) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        // nome antigo do campo, de quando só existia ligar/desligar
+        if (body.get("auto_water") instanceof Boolean auto) out.put("water_mode", auto ? "moisture" : "manual");
+        for (String field : DEFAULTS.keySet()) {
+            if (!body.containsKey(field)) continue;
+            Object value = body.get(field);
+            out.put(field, value instanceof Boolean flag ? (Object) (flag ? 1 : 0) : value);
         }
-        int min = (Integer) n.get("moisture_min"), max = (Integer) n.get("moisture_max");
-        int light = (Integer) n.get("light_min");
-        int start = (Integer) n.get("light_start_min"), end = (Integer) n.get("light_end_min");
-        if (min < 0 || max > 100 || min >= max) return "A umidade mínima precisa ser menor que a máxima, entre 0 e 100";
-        if (light < 0 || light > 100) return "A luz mínima precisa ficar entre 0 e 100";
-        if (start < 0 || end > 24 * 60 || start >= end) return "O horário de acender a lâmpada precisa ser antes do de apagar, no mesmo dia";
+        return out;
+    }
+
+    /**
+     * A programação vale a partir de agora: um horário que já passou hoje não dispara ao salvar,
+     * e a contagem de "a cada N dias" começa no próximo dia em que ainda há horário por vir.
+     */
+    private static Map<String, Object> scheduleAnchor(Map<String, Object> n) {
+        long now = CommandsController.localMinutes();
+        Integer second = JsonUtil.asInt(n.get("water_time2_min"));
+        int last = Math.max(JsonUtil.asInt(n.get("water_time_min")), second == null ? -1 : second);
+        return Map.of("water_since", now, "water_start_day", now / 1440 + (last >= now % 1440 ? 0 : 1));
+    }
+
+    private static boolean inRange(Object value, int min, int max) {
+        return value instanceof Integer n && n >= min && n <= max;
+    }
+
+    /**
+     * Mensagem de erro, ou null se faz sentido (o firmware confia nestes valores). As faixas só são
+     * conferidas quando mudam: uma planta antiga com faixa inválida ainda pode ser ajustada.
+     */
+    private static String validate(Map<String, Object> n, Set<String> changed) {
+        for (String field : DEFAULTS.keySet()) {
+            if (field.startsWith("has_") && !inRange(n.get(field), 0, 1)) return field + " precisa ser true ou false";
+        }
+        if (changed.contains("moisture_min") || changed.contains("moisture_max")) {
+            if (!inRange(n.get("moisture_min"), 0, 100) || !inRange(n.get("moisture_max"), 0, 100)
+                || (Integer) n.get("moisture_min") >= (Integer) n.get("moisture_max"))
+                return "A umidade mínima precisa ser menor que a máxima, entre 0 e 100";
+        }
+        if (!inRange(n.get("light_min"), 0, 100)) return "A luz mínima precisa ficar entre 0 e 100";
+        if (!inRange(n.get("light_start_min"), 0, 1439) || !inRange(n.get("light_end_min"), 1, 1440)
+            || (Integer) n.get("light_start_min") >= (Integer) n.get("light_end_min"))
+            return "O horário de acender a lâmpada precisa ser antes do de apagar, no mesmo dia";
+        if (!inRange(n.get("water_time_min"), 0, 1439)
+            || (n.get("water_time2_min") != null && !inRange(n.get("water_time2_min"), 0, 1439)))
+            return "Horário de rega inválido";
+        if (!inRange(n.get("water_every_days"), 1, 60)) return "O intervalo entre regas precisa ser de 1 a 60 dias";
+        if (!inRange(n.get("water_seconds"), 1, 60)) return "A duração da rega precisa ser de 1 a 60 segundos";
+        if (!WATER_MODES.contains(String.valueOf(n.get("water_mode")))) return "water_mode precisa ser moisture, schedule ou manual";
+        if (!LAMP_MODES.contains(String.valueOf(n.get("lamp_mode")))) return "lamp_mode precisa ser auto, schedule, on ou off";
+        if (CommandsController.has(n, "has_pump") && "moisture".equals(n.get("water_mode")) && !CommandsController.has(n, "has_soil_sensor"))
+            return "A rega por umidade precisa do sensor de umidade no vaso";
+        if (CommandsController.has(n, "has_lamp") && "auto".equals(n.get("lamp_mode")) && !CommandsController.has(n, "has_light_sensor"))
+            return "Acender quando falta luz precisa do sensor de luz no vaso";
         return null;
     }
 

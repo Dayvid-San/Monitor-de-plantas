@@ -59,7 +59,7 @@ funcionamento normal.
 
 ## 4. Cadastrando as plantas no dashboard
 
-1. Abra o dashboard no navegador e clique em **"+ Nova planta"**.
+1. Abra o dashboard no navegador e clique em **"+ Novo vaso"**.
 2. Preencha o nome, a espécie (opcional), o **nome do dispositivo** (o mesmo
    `device_id` definido no passo 2) e o **número do canal** dessa planta
    (0 para a primeira planta ligada ao ESP32, 1 para a segunda, etc.).

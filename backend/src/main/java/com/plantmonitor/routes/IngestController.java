@@ -51,18 +51,22 @@ public class IngestController {
                 "SELECT * FROM plants WHERE device_id = ? AND channel = ?", deviceId, channel);
             if (plant == null) continue; // canal ainda não cadastrado no dashboard
 
-            Double moisturePct = JsonUtil.asDouble(p.get("moisture_pct"));
+            // sem o sensor no vaso, o pino solto do ESP32 devolve um número qualquer: descarta
+            boolean hasSoil = CommandsController.has(plant, "has_soil_sensor");
+            boolean hasLight = CommandsController.has(plant, "has_light_sensor");
+            Double moisturePct = hasSoil ? JsonUtil.asDouble(p.get("moisture_pct")) : null;
             boolean pumpActive = JsonUtil.asBool(p.get("pump_active"));
             long plantId = JsonUtil.asLong(plant.get("id"));
             // cada planta pode ter seu próprio sensor de luz; sem ele vale o do dispositivo
             Double plantLightPct = p.containsKey("light_pct") ? JsonUtil.asDouble(p.get("light_pct")) : lightPct;
+            if (!hasLight) plantLightPct = null;
             boolean lampOn = JsonUtil.asBool(p.get("lamp_on"));
 
             Database.update(
                 "INSERT INTO readings (plant_id, moisture_pct, temp_c, humidity_pct, light_pct, pump_active, soil_raw, light_raw, lamp_on) " +
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 plantId, moisturePct, tempC, humidityPct, plantLightPct, pumpActive ? 1 : 0,
-                JsonUtil.asInt(p.get("soil_raw")), JsonUtil.asInt(p.get("light_raw")), lampOn ? 1 : 0);
+                hasSoil ? JsonUtil.asInt(p.get("soil_raw")) : null, hasLight ? JsonUtil.asInt(p.get("light_raw")) : null, lampOn ? 1 : 0);
 
             Map<String, Object> readingPayload = new HashMap<>();
             readingPayload.put("plant_id", plantId);
@@ -102,7 +106,7 @@ public class IngestController {
         if (Database.queryOne("SELECT id FROM waterings WHERE plant_id = ? AND uid = ?", plantId, uid) != null) return;
 
         Integer age = JsonUtil.asInt(w.get("age_s"));
-        String reason = "manual".equals(w.get("reason")) ? "manual" : "auto";
+        String reason = "manual".equals(w.get("reason")) || "schedule".equals(w.get("reason")) ? (String) w.get("reason") : "auto";
         Database.update(
             "INSERT INTO waterings (plant_id, uid, reason, duration_s, moisture_before, moisture_after, ts) " +
             "VALUES (?, ?, ?, ?, ?, ?, datetime('now', ?))",

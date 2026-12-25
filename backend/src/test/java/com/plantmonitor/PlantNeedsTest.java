@@ -35,15 +35,74 @@ class PlantNeedsTest {
     void lampSettingsAndClockReachTheDevice(@TempDir Path dir) throws Exception {
         try (TestServer s = new TestServer(dir, null)) {
             s.postJson("/api/plants", Map.of("name", "Tomate", "device_id", "esp-1", "channel", 0,
-                "light_min", 70, "light_start_min", 360, "light_end_min", 1200, "auto_light", true));
+                "light_min", 70, "light_start_min", 360, "light_end_min", 1200, "has_lamp", true, "lamp_mode", "auto"));
 
             Map<?, ?> c = (Map<?, ?>) list(s, "/api/devices/esp-1/config").get(0);
             assertEquals(70, c.get("light_min"));
             assertEquals(360, c.get("light_start_min"));
             assertEquals(1200, c.get("light_end_min"));
-            assertEquals(true, c.get("auto_light"));
-            assertTrue((Integer) c.get("now_min") >= 0 && (Integer) c.get("now_min") < 1440);
+            assertEquals("auto", c.get("lamp_mode"));
+            assertEquals(java.time.LocalDate.now().toEpochDay(), (Integer) c.get("now_local_min") / 1440);
             assertFalse(c.containsKey("soil_raw_dry"), "sem calibração, o firmware usa a dele");
+        }
+    }
+
+    @Test
+    void manualLampReachesDeviceQuicklyAndReturnsToPreviousModeAfterTwelveHours(@TempDir Path dir) throws Exception {
+        try (TestServer s = new TestServer(dir, null)) {
+            String url = "/api/plants/" + s.createPlant("A", "esp-1", 0);
+            assertEquals(400, s.patchJson(url, Map.of("lamp_mode", "forte")).status());
+            assertEquals(200, s.patchJson(url, Map.of("has_lamp", true, "lamp_mode", "auto")).status());
+            assertEquals(200, s.patchJson(url, Map.of("lamp_mode", "on")).status());
+
+            List<?> commands = list(s, "/api/devices/esp-1/commands");
+            assertEquals(1, commands.size(), "mudanças seguidas viram um pedido só");
+            assertEquals("refresh_config", ((Map<?, ?>) commands.get(0)).get("action"));
+            assertEquals("on", ((Map<?, ?>) list(s, "/api/devices/esp-1/config").get(0)).get("lamp_mode"));
+
+            Database.update("UPDATE plants SET lamp_mode_at = datetime('now', '-13 hours')");
+            assertEquals("auto", ((Map<?, ?>) list(s, "/api/devices/esp-1/config").get(0)).get("lamp_mode"));
+        }
+    }
+
+    @Test
+    void potWithoutEquipmentIsMonitoredButNeverControlled(@TempDir Path dir) throws Exception {
+        try (TestServer s = new TestServer(dir, null)) {
+            String url = "/api/plants/" + s.createPlant("Só sensor de luz", "esp-1", 0);
+            assertEquals(400, s.patchJson(url, Map.of("has_soil_sensor", false)).status(), "rega por umidade sem sensor");
+            assertEquals(200, s.patchJson(url, Map.of("has_soil_sensor", false, "has_pump", false)).status());
+
+            Map<?, ?> c = (Map<?, ?>) list(s, "/api/devices/esp-1/config").get(0);
+            assertEquals("manual", c.get("water_mode"));
+            assertEquals(false, c.get("auto_water"));
+            assertEquals("off", c.get("lamp_mode"));
+            assertEquals(false, c.get("has_soil_sensor"));
+            assertEquals(409, s.postJson(url + "/water-now", Map.of()).status());
+
+            s.postJson("/api/ingest/sensors", payload(Map.of("channel", 0, "moisture_pct", 77, "light_pct", 30), List.of()));
+            Map<?, ?> r = (Map<?, ?>) list(s, url + "/history").get(0);
+            assertNull(r.get("moisture_pct"), "pino solto não vira umidade");
+            assertEquals(30.0, r.get("light_pct"));
+        }
+    }
+
+    @Test
+    void scheduleStartsAtNextTimeAndUnrelatedEditsKeepIt(@TempDir Path dir) throws Exception {
+        try (TestServer s = new TestServer(dir, null)) {
+            String url = "/api/plants/" + s.createPlant("A", "esp-1", 0);
+            Map<String, Object> schedule = Map.of("water_mode", "schedule", "water_time_min", 0, "water_every_days", 3, "water_seconds", 4);
+            Map<?, ?> p = (Map<?, ?>) s.patchJson(url, schedule).json();
+            int since = (Integer) p.get("water_since");
+            // 00:00 já passou hoje (a menos que o teste rode exatamente à meia-noite)
+            assertEquals(since / 1440 + (since % 1440 == 0 ? 0 : 1), p.get("water_start_day"));
+
+            Database.update("UPDATE plants SET water_since = 5, water_start_day = 7");
+            Map<String, Object> form = new HashMap<>(schedule);
+            form.put("moisture_max", 80);
+            p = (Map<?, ?>) s.patchJson(url, form).json();
+            assertEquals(5, p.get("water_since"));
+            assertEquals(7, p.get("water_start_day"));
+            assertEquals(400, s.patchJson(url, Map.of("water_every_days", 0)).status());
         }
     }
 
@@ -135,12 +194,13 @@ class PlantNeedsTest {
             st.execute("CREATE TABLE readings (id INTEGER PRIMARY KEY AUTOINCREMENT, plant_id INTEGER NOT NULL, moisture_pct REAL, "
                 + "temp_c REAL, humidity_pct REAL, light_pct REAL, pump_active INTEGER NOT NULL DEFAULT 0, "
                 + "ts TEXT NOT NULL DEFAULT (datetime('now')))");
-            st.execute("INSERT INTO plants (name, device_id, channel) VALUES ('Antiga', 'esp-1', 0)");
+            st.execute("INSERT INTO plants (name, device_id, channel, auto_water) VALUES ('Antiga', 'esp-1', 0, 0)");
         }
         try (TestServer s = new TestServer(dir, null)) {
             Map<?, ?> p = (Map<?, ?>) list(s, "/api/plants").get(0);
             assertEquals("Antiga", p.get("name"));
-            assertEquals(0, p.get("auto_light"), "lâmpada começa desligada para quem já usava");
+            assertEquals("manual", p.get("water_mode"), "auto_water = 0 vira rega manual");
+            assertEquals("off", p.get("lamp_mode"), "lâmpada começa desligada para quem já usava");
             assertEquals(201, s.postJson("/api/ingest/sensors", payload(Map.of("channel", 0, "lamp_on", true), List.of())).status());
         }
         Database.close();

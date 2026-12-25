@@ -12,7 +12,7 @@
 
 static const char *TAG = "backend_client";
 
-#define RESPONSE_BUF_SIZE 4096 // /config usa ~300 bytes por planta
+#define RESPONSE_BUF_SIZE 4096 // /config usa ~600 bytes por planta
 static char s_response_buf[RESPONSE_BUF_SIZE];
 static int s_response_len;
 
@@ -49,6 +49,27 @@ static int get_int(const cJSON *obj, const char *name)
 {
     const cJSON *item = cJSON_GetObjectItem(obj, name);
     return cJSON_IsNumber(item) ? item->valueint : -1;
+}
+
+static lamp_mode_t get_lamp_mode(const cJSON *obj, const char *name)
+{
+    const cJSON *item = cJSON_GetObjectItem(obj, name);
+    if (!cJSON_IsString(item)) return LAMP_OFF;
+    if (strcmp(item->valuestring, "on") == 0) return LAMP_ON;
+    if (strcmp(item->valuestring, "auto") == 0) return LAMP_AUTO;
+    if (strcmp(item->valuestring, "schedule") == 0) return LAMP_SCHEDULE;
+    return LAMP_OFF;
+}
+
+static water_mode_t get_water_mode(const cJSON *obj)
+{
+    const cJSON *item = cJSON_GetObjectItem(obj, "water_mode");
+    if (!cJSON_IsString(item)) { // backend antigo só manda auto_water
+        return cJSON_IsTrue(cJSON_GetObjectItem(obj, "auto_water")) ? WATER_MOISTURE : WATER_MANUAL;
+    }
+    if (strcmp(item->valuestring, "moisture") == 0) return WATER_MOISTURE;
+    if (strcmp(item->valuestring, "schedule") == 0) return WATER_SCHEDULE;
+    return WATER_MANUAL;
 }
 
 static void build_url(char *out, size_t out_size, const char *path)
@@ -92,7 +113,8 @@ esp_err_t backend_send_readings(const char *device_id, float temp_c, float humid
         cJSON *o = cJSON_CreateObject();
         cJSON_AddStringToObject(o, "uid", uid);
         cJSON_AddNumberToObject(o, "channel", w->channel);
-        cJSON_AddStringToObject(o, "reason", w->manual ? "manual" : "auto");
+        cJSON_AddStringToObject(o, "reason", w->reason == WATERING_MANUAL ? "manual"
+                                         : w->reason == WATERING_SCHEDULE ? "schedule" : "auto");
         cJSON_AddNumberToObject(o, "duration_s", w->duration_s);
         add_int_or_null(o, "moisture_before", w->moisture_before);
         add_int_or_null(o, "moisture_after", w->moisture_after);
@@ -181,6 +203,7 @@ esp_err_t backend_fetch_commands(const char *device_id, pending_command_t *out_c
 
         out_commands[*out_count].channel = channel->valueint;
         out_commands[*out_count].water_now = strcmp(action->valuestring, "water_now") == 0;
+        out_commands[*out_count].refresh_config = strcmp(action->valuestring, "refresh_config") == 0;
         (*out_count)++;
     }
 
@@ -230,14 +253,22 @@ esp_err_t backend_fetch_config(const char *device_id, remote_plant_config_t *out
         cJSON *channel = cJSON_GetObjectItem(item, "channel");
         cJSON *min = cJSON_GetObjectItem(item, "moisture_min");
         cJSON *max = cJSON_GetObjectItem(item, "moisture_max");
-        cJSON *auto_water = cJSON_GetObjectItem(item, "auto_water");
         if (!cJSON_IsNumber(channel) || !cJSON_IsNumber(min) || !cJSON_IsNumber(max)) continue;
 
         out_configs[*out_count].channel = channel->valueint;
         out_configs[*out_count].moisture_min = min->valueint;
         out_configs[*out_count].moisture_max = max->valueint;
-        out_configs[*out_count].auto_water = cJSON_IsTrue(auto_water);
-        out_configs[*out_count].auto_light = cJSON_IsTrue(cJSON_GetObjectItem(item, "auto_light"));
+        out_configs[*out_count].has_soil_sensor = !cJSON_IsFalse(cJSON_GetObjectItem(item, "has_soil_sensor"));
+        out_configs[*out_count].has_light_sensor = !cJSON_IsFalse(cJSON_GetObjectItem(item, "has_light_sensor"));
+        out_configs[*out_count].water_mode = get_water_mode(item);
+        out_configs[*out_count].water_time_min = get_int(item, "water_time_min");
+        out_configs[*out_count].water_time2_min = get_int(item, "water_time2_min");
+        out_configs[*out_count].water_every_days = get_int(item, "water_every_days");
+        out_configs[*out_count].water_seconds = get_int(item, "water_seconds");
+        out_configs[*out_count].water_since = get_int(item, "water_since");
+        out_configs[*out_count].water_start_day = get_int(item, "water_start_day");
+        out_configs[*out_count].lamp_mode = get_lamp_mode(item, "lamp_mode");
+        out_configs[*out_count].lamp_return_mode = get_lamp_mode(item, "lamp_return_mode");
         out_configs[*out_count].light_min = get_int(item, "light_min");
         out_configs[*out_count].light_start_min = get_int(item, "light_start_min");
         out_configs[*out_count].light_end_min = get_int(item, "light_end_min");
@@ -245,7 +276,7 @@ esp_err_t backend_fetch_config(const char *device_id, remote_plant_config_t *out
         out_configs[*out_count].soil_raw_wet = get_int(item, "soil_raw_wet");
         out_configs[*out_count].light_raw_dark = get_int(item, "light_raw_dark");
         out_configs[*out_count].light_raw_bright = get_int(item, "light_raw_bright");
-        *out_now_min = get_int(item, "now_min");
+        *out_now_min = get_int(item, "now_local_min");
         (*out_count)++;
     }
 

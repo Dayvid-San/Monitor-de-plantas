@@ -7,13 +7,17 @@
 #include "driver/gpio.h"
 #include "esp_adc/adc_oneshot.h"
 
+// Vaso sem algum equipamento: NO_SENSOR nos canais ADC, GPIO_NUM_NC ("não conectado") nos relés.
+// Marque o mesmo no dashboard, que também esconde e deixa de controlar o que o vaso não tem.
+#define NO_SENSOR ((adc_channel_t)-1)
+
 typedef struct {
     int channel;                 // precisa bater com o "channel" cadastrado no dashboard
-    adc_channel_t soil_adc_channel;
-    adc_channel_t light_adc_channel; // LDR desta planta; repita o canal para plantas que dividem um sensor
-    gpio_num_t pump_gpio;
+    adc_channel_t soil_adc_channel;  // NO_SENSOR = sem sensor de umidade
+    adc_channel_t light_adc_channel; // LDR desta planta; repita o canal para dividir um sensor; NO_SENSOR = sem
+    gpio_num_t pump_gpio;        // relé da bomba; GPIO_NUM_NC = sem bomba
     gpio_num_t lamp_gpio;        // relé da lâmpada desta planta; GPIO_NUM_NC = sem lâmpada
-    int moisture_min_pct;        // abaixo disso, liga a bomba (se auto_water estiver ativo)
+    int moisture_min_pct;        // abaixo disso, liga a bomba (na rega por umidade)
     int moisture_max_pct;        // ao atingir isso (ou o tempo máximo), desliga a bomba
     int pump_max_seconds;        // trava de segurança: nunca rega mais que isso de uma vez
     int soil_raw_dry;            // calibração inicial do sensor de umidade (leitura bruta 0-4095):

@@ -2,10 +2,11 @@ package com.plantmonitor.routes;
 
 import com.plantmonitor.db.Database;
 import com.plantmonitor.util.JsonUtil;
+import com.plantmonitor.ws.SocketHub;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 
-import java.time.LocalTime;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -25,6 +26,11 @@ public class CommandsController {
         Map<String, Object> plant = Database.queryOne("SELECT * FROM plants WHERE id = ?", id);
         if (plant == null) {
             ctx.status(404).json(Map.of("error", "Planta não encontrada"));
+            return;
+        }
+
+        if (!has(plant, "has_pump")) {
+            ctx.status(409).json(Map.of("error", "Este vaso não tem bomba"));
             return;
         }
 
@@ -54,27 +60,80 @@ public class CommandsController {
         ctx.json(response);
     }
 
+    /** Horas que a lâmpada fica acesa na mão antes de voltar ao modo anterior (planta também precisa de escuro). */
+    static final int MANUAL_LAMP_HOURS = 12; // igual a LAMP_MANUAL_MAX_SEC no firmware
+
+    static void expireManualLamps() {
+        for (Map<String, Object> p : Database.queryAll(
+                "SELECT id, lamp_return_mode, has_light_sensor FROM plants WHERE lamp_mode = 'on' AND lamp_mode_at <= datetime('now', ?)",
+                "-" + MANUAL_LAMP_HOURS + " hours")) {
+            String mode = lampReturnMode(p);
+            Database.update("UPDATE plants SET lamp_mode = ?, lamp_mode_at = datetime('now') WHERE id = ?", mode, p.get("id"));
+            SocketHub.broadcast("plant:lamp-mode", Map.of("plant_id", p.get("id"), "lamp_mode", mode));
+        }
+    }
+
+    // o sensor de luz pode ter sido retirado do vaso enquanto a lâmpada estava na mão
+    private static String lampReturnMode(Map<String, Object> plant) {
+        String mode = (String) plant.get("lamp_return_mode");
+        return "auto".equals(mode) && !has(plant, "has_light_sensor") ? "off" : mode;
+    }
+
+    static boolean has(Map<String, Object> plant, String equipment) {
+        return JsonUtil.asInt(plant.get(equipment)) == 1;
+    }
+
+    /**
+     * Pede ao ESP32 que busque a config já no próximo poll de comandos (~8 s), em vez de
+     * esperar o ciclo de leitura. Um pedido pendente por dispositivo basta.
+     */
+    static void requestConfigRefresh(Map<String, Object> plant) {
+        Object deviceId = plant.get("device_id");
+        if (Database.queryOne("SELECT id FROM commands WHERE device_id = ? AND consumed = 0 AND action = 'refresh_config'", deviceId) == null) {
+            Database.update("INSERT INTO commands (device_id, channel, action) VALUES (?, ?, 'refresh_config')",
+                deviceId, plant.get("channel"));
+        }
+    }
+
+    /** Hora local em minutos desde 1970-01-01 00:00 local (dia = valor / 1440). */
+    static long localMinutes() {
+        LocalDateTime now = LocalDateTime.now();
+        return now.toLocalDate().toEpochDay() * 1440 + now.toLocalTime().toSecondOfDay() / 60;
+    }
+
     private static void config(Context ctx) {
         String deviceId = ctx.pathParam("deviceId");
+        expireManualLamps();
         List<Map<String, Object>> rows = Database.queryAll(
-            "SELECT channel, moisture_min, moisture_max, auto_water, light_min, light_start_min, light_end_min, auto_light, " +
+            "SELECT channel, moisture_min, moisture_max, has_soil_sensor, has_light_sensor, has_pump, has_lamp, " +
+            "water_mode, water_time_min, water_time2_min, water_every_days, water_seconds, water_since, water_start_day, " +
+            "light_min, light_start_min, light_end_min, lamp_mode, lamp_return_mode, " +
             "soil_raw_dry, soil_raw_wet, light_raw_dark, light_raw_bright FROM plants WHERE device_id = ? ORDER BY channel",
             deviceId);
 
         // O ESP32 não tem relógio próprio: a hora local do servidor vai junto da config
-        // (fuso do sistema ou da env TZ) para ele saber quando a janela de luz está aberta.
-        int nowMin = LocalTime.now().toSecondOfDay() / 60;
+        // (fuso do sistema ou da env TZ) para ele cumprir os horários de rega e de luz.
+        long now = localMinutes();
 
         List<Map<String, Object>> response = new ArrayList<>();
         for (Map<String, Object> row : rows) {
             Map<String, Object> item = new LinkedHashMap<>();
             for (Map.Entry<String, Object> e : row.entrySet()) {
-                // calibração ainda não feita não é enviada: o firmware usa a do plant_config.h
+                // o que está vazio (calibração não feita, segundo horário) não é enviado
                 if (e.getValue() != null) item.put(e.getKey(), e.getValue());
             }
-            item.put("auto_water", JsonUtil.asInt(row.get("auto_water")) == 1);
-            item.put("auto_light", JsonUtil.asInt(row.get("auto_light")) == 1);
-            item.put("now_min", nowMin);
+            // sem o equipamento no vaso, o ESP32 nunca aciona o relé por conta própria
+            String waterMode = has(row, "has_pump") ? (String) row.get("water_mode") : "manual";
+            boolean lamp = has(row, "has_lamp");
+            item.put("water_mode", waterMode);
+            item.put("auto_water", "moisture".equals(waterMode)); // firmware antigo só conhece este campo
+            item.put("lamp_mode", lamp ? row.get("lamp_mode") : "off");
+            item.put("lamp_return_mode", lamp ? lampReturnMode(row) : "off");
+            item.put("has_soil_sensor", has(row, "has_soil_sensor"));
+            item.put("has_light_sensor", has(row, "has_light_sensor"));
+            item.remove("has_pump");
+            item.remove("has_lamp");
+            item.put("now_local_min", now);
             response.add(item);
         }
         ctx.json(response);

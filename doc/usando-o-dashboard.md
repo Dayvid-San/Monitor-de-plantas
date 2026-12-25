@@ -14,11 +14,11 @@ parte dela.
   na rede.
 - **"Ativar notificações"** — liga os avisos push no celular (veja a etapa 5
   da [instalação](instalacao.md)).
-- **"+ Nova planta"** — abre o formulário de cadastro.
+- **"+ Novo vaso"** — abre o formulário de cadastro.
 
 ## Cadastrando uma planta
 
-Ao clicar em "+ Nova planta", preencha:
+Ao clicar em "+ Novo vaso", preencha:
 
 - **Nome** — como você quer identificar a planta (ex. "Samambaia da sala").
 - **Espécie** — opcional, só para referência.
@@ -26,15 +26,19 @@ Ao clicar em "+ Nova planta", preencha:
   instalação do firmware).
 - **Canal** — o número dessa planta dentro daquele ESP32 (0 para a primeira,
   1 para a segunda, e assim por diante).
+- **O que este vaso tem** — marque "Tem" ou "Não tem" para sensor de umidade,
+  bomba, sensor de luz, lâmpada e câmera. O desenho do vaso acompanha, e o painel
+  só mostra e controla o que existe. Um vaso sem bomba continua monitorado e avisa
+  no card quando a terra está seca.
 - **Tipo de planta** — preenche os campos abaixo com um ponto de partida.
   Observe algumas regas e ajuste: a faixa certa depende da terra e do sensor.
 - **Umidade mínima/máxima** — os limiares que definem quando a rega
   automática liga e desliga.
-- **Luz mínima e horário da lâmpada** — dentro do horário, a lâmpada acende
-  quando a luz natural fica abaixo do mínimo. Fora dele, fica sempre apagada.
-- **Rega automática** — deixe marcado para o sistema regar sozinho; desmarque
-  se você preferir regar só manualmente por um tempo.
-- **Lâmpada automática** — marque se essa planta tem uma lâmpada ligada ao ESP32.
+- **Quando regar** — quando a terra secar (pela umidade), em horário fixo (até
+  dois horários, todo dia ou a cada alguns dias) ou só quando você mandar. Um
+  horário que já passou no momento em que você salva só vale no próximo dia de rega.
+- **Lâmpada** — acende quando falta luz, fica acesa em horário fixo, acesa agora
+  ou apagada.
 
 ## O card de cada planta
 
@@ -62,15 +66,14 @@ Cada planta cadastrada aparece como um cartão com:
 - **💧 Regar agora** — pede uma rega manual imediata. O ESP32 verifica por
   esse pedido a cada poucos segundos, então pode levar um pouquinho para a
   bomba realmente ligar.
-- **Rega auto** (interruptor) — liga/desliga a rega automática dessa planta
-  especificamente. A mudança chega ao dispositivo em até um ciclo de leitura
-  (por padrão, até 60 segundos).
-- **Lâmpada auto** (interruptor) — liga/desliga o controle da lâmpada. Com ela
-  acesa, uma piscada de 1 segundo a cada 30 minutos é normal: é o sistema
-  medindo a luz natural.
-- **Ajustar** — muda a umidade, a luz e o horário da lâmpada dessa planta, sem
+- **Lâmpada** — escolha entre **Quando falta luz** (dentro do horário), **Em
+  horário fixo**, **Acesa** e **Apagada**. A troca chega ao ESP32 em cerca de 10 segundos.
+  Acesa na mão, ela volta sozinha para o modo anterior depois de 12 horas, porque
+  as plantas também precisam de escuro. Em “Quando falta luz”, uma piscada de 1 segundo
+  a cada 30 minutos é normal: é o sistema medindo a luz natural.
+- **Ajustar** — muda os equipamentos, a rega e a luz desse vaso, sem
   precisar reprogramar o ESP32. É também onde se **calibram os sensores**:
-  primeiro desligue "Rega auto" e "Lâmpada auto", para a bomba não ligar com o
+  primeiro salve o vaso com rega "Só quando eu mandar" e lâmpada "Apagada", para a bomba não ligar com o
   sensor fora da terra. Depois grave o sensor de umidade seco ao ar e na água,
   e o de luz no escuro e no sol forte, esperando 2 minutos antes de cada toque.
 - **Remover** — apaga a planta e todo o histórico de leituras dela do

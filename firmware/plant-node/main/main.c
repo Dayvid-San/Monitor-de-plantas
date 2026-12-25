@@ -1,5 +1,6 @@
 #include <math.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -7,6 +8,7 @@
 #include "esp_timer.h"
 #include "esp_task_wdt.h"
 #include "esp_random.h"
+#include "nvs.h"
 
 #include "plant_config.h"
 #include "wifi_connect.h"
@@ -32,9 +34,18 @@ static const char *TAG = "plant_node";
 #ifndef LAMP_RECHECK_SEC
 #define LAMP_RECHECK_SEC (30 * 60)
 #endif
+// Acesa na mão, a lâmpada volta ao modo anterior depois disso, mesmo sem rede (o backend faz igual).
+#define LAMP_MANUAL_MAX_SEC (12 * 60 * 60)
 #define LAMP_DARK_READINGS 3      // leituras escuras seguidas para acender (ignora nuvem ou sombra)
 #define LAMP_HYSTERESIS_PCT 5     // folga acima do mínimo para apagar
 #define LAMP_SETTLE_MS 1000       // tempo para o relé e o LDR estabilizarem
+
+#define MAX_PENDING_COMMANDS 16
+
+// Rega programada: se o ESP32 estava desligado ou ocupado na hora marcada, ainda rega até este
+// atraso; depois disso pula para o próximo horário.
+#define SCHEDULE_GRACE_MIN 120
+#define MIN_PER_DAY (24 * 60)
 
 // Regas ainda não confirmadas pelo backend: sobrevivem a quedas de rede (não a reinícios).
 #define WATERING_QUEUE_SIZE 32
@@ -49,14 +60,20 @@ static bool s_lockout[PLANT_CHANNEL_COUNT];
 static bool s_lamp_on[PLANT_CHANNEL_COUNT];
 static int s_dark_readings[PLANT_CHANNEL_COUNT];
 static int64_t s_lamp_checked_us[PLANT_CHANNEL_COUNT];
+static bool s_lamp_manual[PLANT_CHANNEL_COUNT];
+static int64_t s_lamp_manual_us[PLANT_CHANNEL_COUNT];
+
+// Último horário programado já atendido (minuto local); fica também na flash (NVS) para um
+// reinício logo após a rega não regar de novo.
+static int32_t s_last_slot[PLANT_CHANNEL_COUNT];
 
 static uint32_t s_boot_id;
 static uint32_t s_watering_seq;
 static watering_t s_waterings[WATERING_QUEUE_SIZE];
 static size_t s_watering_count;
 
-// Relógio: hora local informada pelo backend + tempo decorrido. -1 = nunca sincronizou
-// (sem saber a hora as lâmpadas ficam apagadas; a rega não depende disso).
+// Relógio: minuto local (desde 1970) informado pelo backend + tempo decorrido. -1 = nunca
+// sincronizou: sem saber a hora, lâmpadas e regas programadas esperam; a rega por umidade não.
 static int s_clock_base_min = -1;
 static int64_t s_clock_base_us;
 
@@ -66,8 +83,10 @@ static void init_effective_config(void)
         s_effective[i].channel = PLANT_CHANNELS[i].channel;
         s_effective[i].moisture_min = PLANT_CHANNELS[i].moisture_min_pct;
         s_effective[i].moisture_max = PLANT_CHANNELS[i].moisture_max_pct;
-        s_effective[i].auto_water = true;
-        s_effective[i].auto_light = false; // só o dashboard liga, e a hora também vem de lá
+        s_effective[i].has_soil_sensor = true; // canais NO_SENSOR já leem -1
+        s_effective[i].has_light_sensor = true;
+        s_effective[i].water_mode = WATER_MOISTURE;
+        s_effective[i].lamp_mode = LAMP_OFF; // só o dashboard liga, e a hora também vem de lá
         s_effective[i].soil_raw_dry = PLANT_CHANNELS[i].soil_raw_dry;
         s_effective[i].soil_raw_wet = PLANT_CHANNELS[i].soil_raw_wet;
         s_effective[i].light_raw_dark = 0;
@@ -118,10 +137,20 @@ static int find_channel_index(int channel)
     return -1;
 }
 
-static int minute_of_day(void)
+static int local_minutes(void)
 {
     if (s_clock_base_min < 0) return -1;
-    return (int)((s_clock_base_min + (esp_timer_get_time() - s_clock_base_us) / 60000000LL) % (24 * 60));
+    return s_clock_base_min + (int)((esp_timer_get_time() - s_clock_base_us) / 60000000LL);
+}
+
+static int read_soil_raw(size_t idx)
+{
+    return s_effective[idx].has_soil_sensor ? sensor_read_raw(PLANT_CHANNELS[idx].soil_adc_channel) : -1;
+}
+
+static int read_light_raw(size_t idx)
+{
+    return s_effective[idx].has_light_sensor ? sensor_read_raw(PLANT_CHANNELS[idx].light_adc_channel) : -1;
 }
 
 static int soil_pct_from_raw(size_t idx, int raw)
@@ -131,7 +160,7 @@ static int soil_pct_from_raw(size_t idx, int raw)
 
 static int read_soil_pct(size_t idx)
 {
-    return soil_pct_from_raw(idx, sensor_read_raw(PLANT_CHANNELS[idx].soil_adc_channel));
+    return soil_pct_from_raw(idx, read_soil_raw(idx));
 }
 
 static int light_pct_from_raw(size_t idx, int raw)
@@ -147,28 +176,58 @@ static void switch_lamp(size_t idx, bool on)
     esp_task_wdt_reset();
 }
 
-// Complementa a luz natural: dentro do horário da planta, acende quando falta luz.
+// Obedece ao modo escolhido no dashboard. No automático, complementa a luz natural: dentro do horário da planta, acende quando falta luz.
 static void update_lamp(size_t idx)
 {
     const plant_channel_t *cfg = &PLANT_CHANNELS[idx];
     const remote_plant_config_t *need = &s_effective[idx];
     if (cfg->lamp_gpio == GPIO_NUM_NC) return;
 
-    int now_min = minute_of_day();
-    bool in_window = now_min >= 0 && now_min >= need->light_start_min && now_min < need->light_end_min;
-    if (!need->auto_light || !in_window) {
+    lamp_mode_t mode = need->lamp_mode;
+    if (mode == LAMP_ON) {
+        if (!s_lamp_manual[idx]) {
+            s_lamp_manual[idx] = true;
+            s_lamp_manual_us[idx] = esp_timer_get_time();
+        }
+        if (esp_timer_get_time() - s_lamp_manual_us[idx] < LAMP_MANUAL_MAX_SEC * 1000000LL) {
+            if (!s_lamp_on[idx]) {
+                ESP_LOGI(TAG, "Canal %d: lâmpada acesa manualmente", cfg->channel);
+                switch_lamp(idx, true);
+            }
+            // ao voltar para o automático, mede a luz natural na hora
+            s_lamp_checked_us[idx] = -LAMP_RECHECK_SEC * 1000000LL;
+            return;
+        }
+        mode = need->lamp_return_mode; // passou do limite
+    } else {
+        s_lamp_manual[idx] = false;
+    }
+
+    int now = local_minutes();
+    int now_min = now % MIN_PER_DAY;
+    bool in_window = now >= 0 && now_min >= need->light_start_min && now_min < need->light_end_min;
+    if (mode == LAMP_OFF || !in_window) {
         s_dark_readings[idx] = 0;
         if (s_lamp_on[idx]) {
-            ESP_LOGI(TAG, "Canal %d: lâmpada apagada (fora do horário ou automático desligado)", cfg->channel);
+            ESP_LOGI(TAG, "Canal %d: lâmpada apagada (fora do horário ou desligada no dashboard)", cfg->channel);
             switch_lamp(idx, false);
         }
+        return;
+    }
+
+    if (mode == LAMP_SCHEDULE) {
+        if (!s_lamp_on[idx]) {
+            ESP_LOGI(TAG, "Canal %d: lâmpada acesa no horário programado", cfg->channel);
+            switch_lamp(idx, true);
+        }
+        s_lamp_checked_us[idx] = -LAMP_RECHECK_SEC * 1000000LL;
         return;
     }
 
     if (s_lamp_on[idx]) {
         if (esp_timer_get_time() - s_lamp_checked_us[idx] < LAMP_RECHECK_SEC * 1000000LL) return;
         switch_lamp(idx, false);
-        int natural = light_pct_from_raw(idx, sensor_read_raw(cfg->light_adc_channel));
+        int natural = light_pct_from_raw(idx, read_light_raw(idx));
         int enough = need->light_min + LAMP_HYSTERESIS_PCT;
         if (enough > 100) enough = 100;
         if (natural < enough) { // inclui falha de leitura (-1): segue acesa até o fim do horário
@@ -180,7 +239,7 @@ static void update_lamp(size_t idx)
         return;
     }
 
-    int light = light_pct_from_raw(idx, sensor_read_raw(cfg->light_adc_channel));
+    int light = light_pct_from_raw(idx, read_light_raw(idx));
     if (light < 0 || light >= need->light_min) {
         s_dark_readings[idx] = 0;
         return;
@@ -206,15 +265,17 @@ static void record_watering(watering_t w)
 // Liga a bomba do canal até atingir moisture_max, até pump_max_seconds (o
 // que vier primeiro) — trava de segurança contra encharcar o vaso caso a
 // leitura de umidade fique presa ou o sensor seja removido da terra.
-static void run_pump_cycle(size_t idx, bool manual)
+static void run_pump_cycle(size_t idx, watering_reason_t reason, int max_seconds)
 {
     const plant_channel_t *cfg = &PLANT_CHANNELS[idx];
-    ESP_LOGI(TAG, "Regando canal %d por até %ds", cfg->channel, cfg->pump_max_seconds);
+    if (cfg->pump_gpio == GPIO_NUM_NC) return;
+    if (max_seconds > cfg->pump_max_seconds) max_seconds = cfg->pump_max_seconds;
+    ESP_LOGI(TAG, "Regando canal %d por até %ds", cfg->channel, max_seconds);
 
     int before = read_soil_pct(idx);
     int seconds = 0;
     pump_set(cfg->pump_gpio, true);
-    while (seconds < cfg->pump_max_seconds) {
+    while (seconds < max_seconds) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         seconds++;
         esp_task_wdt_reset();
@@ -227,7 +288,7 @@ static void run_pump_cycle(size_t idx, bool manual)
     s_watered_since_last_report[idx] = true;
     record_watering((watering_t){
         .channel = cfg->channel,
-        .manual = manual,
+        .reason = reason,
         .duration_s = seconds,
         .moisture_before = before,
         .moisture_after = read_soil_pct(idx),
@@ -237,21 +298,94 @@ static void run_pump_cycle(size_t idx, bool manual)
 
 static void handle_pending_commands(void)
 {
-    pending_command_t commands[PLANT_CHANNEL_COUNT];
+    // o backend entrega cada comando uma vez só: o que não couber aqui se perde
+    pending_command_t commands[MAX_PENDING_COMMANDS];
+    bool refresh = false;
     size_t count = 0;
-    if (backend_fetch_commands(CONFIG_PLANT_DEVICE_ID, commands, PLANT_CHANNEL_COUNT, &count) != ESP_OK) {
+    if (backend_fetch_commands(CONFIG_PLANT_DEVICE_ID, commands, MAX_PENDING_COMMANDS, &count) != ESP_OK) {
         return;
     }
     for (size_t i = 0; i < count; i++) {
+        if (commands[i].refresh_config) refresh = true;
         if (!commands[i].water_now) continue;
         int idx = find_channel_index(commands[i].channel);
         if (idx >= 0) {
             // Rega manual = o usuário está de olho (ex.: reabasteceu o reservatório): reabilita a rega automática.
             s_failed_cycles[idx] = 0;
             s_lockout[idx] = false;
-            run_pump_cycle((size_t)idx, true);
+            run_pump_cycle((size_t)idx, WATERING_MANUAL, PLANT_CHANNELS[idx].pump_max_seconds);
         }
     }
+    if (refresh) {
+        refresh_effective_config();
+        for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
+            if (s_effective[i].lamp_mode != LAMP_AUTO) update_lamp(i); // o automático segue o ciclo de leitura
+        }
+    }
+}
+
+static void load_last_slots(void)
+{
+    nvs_handle_t nvs;
+    if (nvs_open("plant_node", NVS_READONLY, &nvs) != ESP_OK) return; // nunca gravou
+    for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "slot%d", PLANT_CHANNELS[i].channel);
+        nvs_get_i32(nvs, key, &s_last_slot[i]); // chave ausente: mantém 0
+    }
+    nvs_close(nvs);
+}
+
+static void save_last_slot(size_t idx, int slot)
+{
+    s_last_slot[idx] = slot;
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open("plant_node", NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        char key[16];
+        snprintf(key, sizeof(key), "slot%d", PLANT_CHANNELS[idx].channel);
+        err = nvs_set_i32(nvs, key, slot);
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (err != ESP_OK) ESP_LOGW(TAG, "Não gravou o horário da rega: %s", esp_err_to_name(err));
+}
+
+// Horário programado mais recente que está valendo agora e ainda não foi atendido, ou -1.
+static int due_slot(size_t idx)
+{
+    const remote_plant_config_t *need = &s_effective[idx];
+    int now = local_minutes();
+    if (now < 0 || need->water_every_days < 1) return -1;
+
+    int due = -1;
+    int times[] = { need->water_time_min, need->water_time2_min };
+    for (int day = now / MIN_PER_DAY - 1; day <= now / MIN_PER_DAY; day++) { // ontem: horário perto da meia-noite
+        int elapsed = day - need->water_start_day;
+        if (elapsed < 0 || elapsed % need->water_every_days != 0) continue;
+        for (size_t t = 0; t < 2; t++) {
+            if (times[t] < 0) continue;
+            int slot = day * MIN_PER_DAY + times[t];
+            if (slot <= now && now - slot < SCHEDULE_GRACE_MIN && slot >= need->water_since &&
+                slot > s_last_slot[idx] && slot > due) {
+                due = slot;
+            }
+        }
+    }
+    return due;
+}
+
+static void water_on_schedule(size_t idx, int soil_pct)
+{
+    int slot = due_slot(idx);
+    if (slot < 0) return;
+    // grava antes de regar: se faltar luz no meio, é melhor pular do que encharcar
+    save_last_slot(idx, slot);
+    if (soil_pct >= 0 && soil_pct >= s_effective[idx].moisture_max) {
+        ESP_LOGI(TAG, "Canal %d: rega programada pulada, a terra já está com %d%%", PLANT_CHANNELS[idx].channel, soil_pct);
+        return;
+    }
+    run_pump_cycle(idx, WATERING_SCHEDULE, s_effective[idx].water_seconds);
 }
 
 static void read_and_report(void)
@@ -266,19 +400,22 @@ static void read_and_report(void)
     plant_reading_t readings[PLANT_CHANNEL_COUNT];
     for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
         const plant_channel_t *cfg = &PLANT_CHANNELS[i];
-        int soil_raw = sensor_read_raw(cfg->soil_adc_channel);
+        int soil_raw = read_soil_raw(i);
         int soil_pct = soil_pct_from_raw(i, soil_raw);
+        int64_t watered_before = s_last_water_us[i];
 
         bool cooldown_elapsed =
             (esp_timer_get_time() - s_last_water_us[i]) >= ((int64_t)PUMP_COOLDOWN_SEC * 1000000LL);
 
-        if (soil_pct >= s_effective[i].moisture_min) {
-            // Voltou ao normal: a rega funcionou (ou alguém regou), zera a contagem de falhas.
+        if (soil_pct >= s_effective[i].moisture_min || s_effective[i].water_mode != WATER_MOISTURE) {
+            // Voltou ao normal (a rega funcionou ou alguém regou) ou não rega mais por umidade: zera as falhas.
             s_failed_cycles[i] = 0;
             s_lockout[i] = false;
         }
 
-        if (s_effective[i].auto_water && soil_pct >= 0 && soil_pct < s_effective[i].moisture_min &&
+        if (s_effective[i].water_mode == WATER_SCHEDULE) {
+            water_on_schedule(i, soil_pct);
+        } else if (s_effective[i].water_mode == WATER_MOISTURE && cfg->pump_gpio != GPIO_NUM_NC && soil_pct >= 0 && soil_pct < s_effective[i].moisture_min &&
             cooldown_elapsed) {
             if (s_failed_cycles[i] >= PUMP_MAX_FAILED_CYCLES) {
                 if (!s_lockout[i]) {
@@ -289,14 +426,16 @@ static void read_and_report(void)
                 }
             } else {
                 s_failed_cycles[i]++;
-                run_pump_cycle(i, false);
-                soil_raw = sensor_read_raw(cfg->soil_adc_channel);
-                soil_pct = soil_pct_from_raw(i, soil_raw);
+                run_pump_cycle(i, WATERING_AUTO, cfg->pump_max_seconds);
             }
+        }
+        if (s_last_water_us[i] != watered_before) {
+            soil_raw = read_soil_raw(i);
+            soil_pct = soil_pct_from_raw(i, soil_raw);
         }
 
         update_lamp(i);
-        int light_raw = sensor_read_raw(cfg->light_adc_channel);
+        int light_raw = read_light_raw(i);
 
         readings[i].channel = cfg->channel;
         readings[i].moisture_pct = soil_pct >= 0 ? (float)soil_pct : NAN;
@@ -329,6 +468,7 @@ void app_main(void)
     if (wifi_connect_start(CONFIG_PLANT_WIFI_SSID, CONFIG_PLANT_WIFI_PASSWORD) != ESP_OK) {
         ESP_LOGW(TAG, "Iniciando sem Wi-Fi; regra de rega local continua ativa");
     }
+    load_last_slots(); // depois do Wi-Fi, que inicializa a NVS
     ESP_ERROR_CHECK(soil_sensor_init());
     ESP_ERROR_CHECK(pump_init_all());
     ESP_ERROR_CHECK(lamp_init_all());

@@ -38,13 +38,16 @@ public class Simulator {
         boolean lampOn;
         // valores da config do backend, como no firmware; atualizados a cada leitura
         int moistureMin = 30, moistureMax = 65, lightMin = 40;
-        boolean autoWater = true, autoLight;
+        String waterMode = "moisture";
+        boolean hasPump = true;
+        String lampMode = "off";
 
         ChannelState(int channel, String name, String species, double moisture) {
             this.channel = channel;
             this.name = name;
             this.species = species;
             this.moisture = moisture;
+            this.hasPump = channel == 0;
         }
     }
 
@@ -105,7 +108,11 @@ public class Simulator {
                 body.put("channel", ch.channel);
                 body.put("moisture_min", 30);
                 body.put("moisture_max", 65);
-                body.put("auto_water", true);
+                // um vaso completo e um só com sensores, para ver os dois jeitos no painel
+                body.put("has_pump", ch.hasPump);
+                body.put("has_lamp", ch.hasPump);
+                body.put("has_camera", false);
+                body.put("lamp_mode", ch.hasPump ? "auto" : "off");
                 apiPost("/api/plants", body);
             }
         }
@@ -147,8 +154,8 @@ public class Simulator {
                 if (ch.channel != c.path("channel").asInt()) continue;
                 ch.moistureMin = c.path("moisture_min").asInt();
                 ch.moistureMax = c.path("moisture_max").asInt();
-                ch.autoWater = c.path("auto_water").asBoolean();
-                ch.autoLight = c.path("auto_light").asBoolean();
+                ch.waterMode = c.path("water_mode").asText();
+                ch.lampMode = c.path("lamp_mode").asText();
                 ch.lightMin = c.path("light_min").asInt();
             }
         }
@@ -161,10 +168,11 @@ public class Simulator {
         List<Map<String, Object>> plants = new ArrayList<>();
         for (ChannelState ch : channels) {
             ch.moisture = jitter(ch.moisture - 0.6, 1.5);
-            if (ch.autoWater && ch.moisture < ch.moistureMin) water(ch, "auto");
+            if ("moisture".equals(ch.waterMode) && ch.moisture < ch.moistureMin) water(ch, "auto");
+            if (!ch.hasPump && ch.moisture < ch.moistureMin - 5) ch.moisture = ch.moistureMax; // alguém regou com o regador
             ch.moisture = Math.max(5, Math.min(95, ch.moisture));
-            // ignora o horário da lâmpada: o "dia" simulado não acompanha o relógio
-            ch.lampOn = ch.autoLight && naturalLight < ch.lightMin;
+            // ignora os horários de rega e de lâmpada: o "dia" simulado não acompanha o relógio
+            ch.lampOn = "on".equals(ch.lampMode) || "schedule".equals(ch.lampMode) || ("auto".equals(ch.lampMode) && naturalLight < ch.lightMin);
             double light = Math.min(100, naturalLight + (ch.lampOn ? 50 : 0));
             boolean reportedPumpActive = ch.justWatered;
             ch.justWatered = false;

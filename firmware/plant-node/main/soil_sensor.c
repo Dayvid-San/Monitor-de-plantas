@@ -11,6 +11,7 @@ static bool s_channel_configured[SOC_ADC_CHANNEL_NUM] = { 0 };
 
 static esp_err_t ensure_channel_configured(adc_channel_t channel)
 {
+    if ((int)channel < 0) return ESP_OK; // NO_SENSOR
     if (s_channel_configured[channel]) return ESP_OK;
 
     adc_oneshot_chan_cfg_t chan_cfg = {
@@ -44,6 +45,7 @@ esp_err_t soil_sensor_init(void)
 
 int sensor_read_raw(adc_channel_t channel)
 {
+    if ((int)channel < 0) return -1; // NO_SENSOR
     int sum = 0;
     for (int i = 0; i < ADC_SAMPLES; i++) {
         int raw = 0;

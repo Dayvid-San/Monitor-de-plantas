@@ -67,7 +67,7 @@ ESP32-CAM (plant-cam) --HTTP POST photo (multipart)--> backend
 
 Decisions baked into the code that matter for making consistent changes:
 
-1. **Auto-watering logic lives on the ESP32, not the backend.** `firmware/plant-node/main/main.c` decides when to open a relay from its own in-memory `s_effective[]` thresholds. The backend never issues an "auto water" command — this is deliberate, so watering keeps working if the backend is down. The dashboard's per-plant "auto" toggle and threshold editor only take effect once the device polls `GET /api/devices/:device_id/config` (`CommandsController`), so there's up to `CONFIG_PLANT_READ_INTERVAL_SEC` (default 60s) of lag between a dashboard change and device behavior. The values in `plant_config.h` are just the offline fallback.
+1. **Auto-watering logic lives on the ESP32, not the backend.** `firmware/plant-node/main/main.c` decides when to open a relay from its own in-memory `s_effective[]` thresholds. The backend never issues an "auto water" command — this is deliberate, so watering keeps working if the backend is down. The dashboard's per-pot settings only take effect once the device polls `GET /api/devices/:device_id/config` (`CommandsController`), which it does every read cycle (default 60s) and right away when it receives the `refresh_config` command that every plant `PATCH` queues (~8s lag). The values in `plant_config.h` are just the offline fallback.
 
 2. **`(device_id, channel)` is the join key everywhere.** A row in the `plants` table is identified by `device_id` (matches `CONFIG_PLANT_DEVICE_ID` set via `idf.py menuconfig`) + `channel` (matches an entry's `.channel` in that device's `PLANT_CHANNELS[]`). `IngestController.handleSensors` silently drops any incoming reading whose `(device_id, channel)` doesn't match a registered plant — that's the first thing to check if "a plant isn't showing data."
 
@@ -91,11 +91,15 @@ Decisions baked into the code that matter for making consistent changes:
 
 12. **Firmware keeps going offline-first.** `wifi_connect_start()` waits at most 30 s and returns `ESP_ERR_TIMEOUT` (callers must not abort); reconnection is unlimited in the background. `plant-node` also has a task watchdog (30 s, `sdkconfig.defaults`) and an empty-reservoir lockout: after `PUMP_MAX_FAILED_CYCLES` (3) auto-waterings without moisture reaching `moisture_min`, auto-watering for that channel pauses until moisture recovers, a manual `water_now` arrives, or reboot. Existing `sdkconfig` files don't pick up new `sdkconfig.defaults` — delete `sdkconfig` and reconfigure.
 
-13. **Lamp logic also lives on the ESP32** (`update_lamp()` in `plant-node/main/main.c`), one lamp and one LDR per plant. Inside the plant's time window it turns on after 3 consecutive readings below `light_min`. The LDR sees its own lamp, so every `LAMP_RECHECK_SEC` (30 min) the lamp goes off for 1 s to measure natural light. The ESP32 has no clock: `/config` carries the server's local time as `now_min` (set `TZ` in Docker), and until the first sync lamps stay off.
+13. **Lamp logic also lives on the ESP32** (`update_lamp()` in `plant-node/main/main.c`), one lamp and one LDR per plant. `lamp_mode` is `auto` (when it's dark), `schedule` (lit for the whole window), `on` or `off`; `on` returns to `lamp_return_mode` after 12 h, enforced on both sides. In `auto`, inside the plant's time window it turns on after 3 consecutive readings below `light_min`. The LDR sees its own lamp, so every `LAMP_RECHECK_SEC` (30 min) the lamp goes off for 1 s to measure natural light. The ESP32 has no clock: `/config` carries the server's local time as `now_local_min` (minutes since 1970 local; set `TZ` in Docker), and until the first sync lamps stay off and scheduled watering waits.
 
 14. **Waterings are queued on the device until the backend answers 201**, with a `uid` (boot id + sequence) so a resend isn't stored twice, and `age_s` so an offline watering gets its real time. Suspension after failed cycles is detected by the device (`water_lockout`) and the backend only notifies on the transition.
 
 15. **Schema changes need two edits**: `schema.sql` (new databases) and `Database.ADDED_COLUMNS` (existing ones, since `CREATE TABLE IF NOT EXISTS` never alters a table).
+
+16. **Each pot declares its equipment** (`has_soil_sensor`, `has_pump`, `has_light_sensor`, `has_lamp`, `has_camera`). `/config` downgrades modes the pot can't do (no pump → `water_mode: manual`), ingest discards readings from absent sensors (a floating ADC pin returns garbage), and the dashboard hides what isn't there.
+
+17. **`water_mode`** is `moisture`, `schedule` or `manual` (it replaced the `auto_water` column; the API still accepts `auto_water`, and `/config` still sends it for older firmware). For `schedule` the device computes the due slot from `water_time_min`/`water_time2_min`, `water_every_days` counted from `water_start_day`, ignoring slots before `water_since` (when it was saved). The last served slot is kept in NVS so a reboot doesn't water twice.
 
 ## Backend request contracts
 
@@ -104,7 +108,7 @@ Decisions baked into the code that matter for making consistent changes:
 - `PlantsController` — dashboard CRUD for plants plus `/history`, `/events`, `/waterings` and `POST /calibrate` (`{point: dry|wet|dark|bright}`).
 - `PushController` — Web Push VAPID public key + subscribe.
 
-WebSocket events broadcast to the dashboard via `SocketHub.broadcast(type, payload)` (see `IngestController`, `SchedulerService`): `reading:new`, `photo:new`, `event:new`, `watering:new`, `plant:lockout`.
+WebSocket events broadcast to the dashboard via `SocketHub.broadcast(type, payload)` (see `IngestController`, `SchedulerService`): `reading:new`, `photo:new`, `event:new`, `watering:new`, `plant:lockout`, `plant:lamp-mode`.
 
 ## Data model
 

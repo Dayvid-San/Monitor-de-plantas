@@ -22,12 +22,12 @@ ESP-IDF v5.x, C puro (sem Arduino/C++). Componentes usados: `esp_wifi`, `esp_net
 
 Um único `while(1)` com tick de 1s, dois timers independentes (segundos, via `esp_timer_get_time()/1000000`):
 
-- A cada `CONFIG_PLANT_COMMAND_POLL_INTERVAL_SEC` (padrão 8s): `handle_pending_commands()` — busca comandos `water_now` e chama `run_pump_cycle()` para o canal correspondente, ignorando o cooldown (é um pedido explícito do usuário).
+- A cada `CONFIG_PLANT_COMMAND_POLL_INTERVAL_SEC` (padrão 8s): `handle_pending_commands()` — busca comandos `water_now` e chama `run_pump_cycle()` para o canal correspondente, ignorando o cooldown (é um pedido explícito do usuário). `refresh_config` busca a config na hora e aplica o modo manual das lâmpadas.
 - A cada `CONFIG_PLANT_READ_INTERVAL_SEC` (padrão 60s): `refresh_effective_config()` (busca `moisture_min/max/auto_water` do backend, mantém os valores atuais se a chamada falhar) seguido de `read_and_report()` (lê DHT22 e, por canal, umidade e luz; decide rega e lâmpada; envia tudo).
 
 ### Estado em runtime (arrays indexados pela posição em `PLANT_CHANNELS[]`, não pelo número do canal)
 
-- `s_effective[]` — limiares/`auto_water` efetivos, inicializados a partir de `plant_config.h` e sobrescritos pelo `refresh_effective_config()` quando o backend responde. **É assim que o toggle "Auto" e a edição de limiares do dashboard chegam ao dispositivo** — com atraso de até um ciclo de leitura.
+- `s_effective[]` — ajustes efetivos do vaso (limiares, modos, horários), inicializados a partir de `plant_config.h` e sobrescritos pelo `refresh_effective_config()` quando o backend responde. **É assim que o toggle "Auto" e a edição de limiares do dashboard chegam ao dispositivo** — com atraso de até um ciclo de leitura.
 - `s_last_water_us[]` — timestamp da última rega, usado para o cooldown (`PUMP_COOLDOWN_SEC`) na rega automática (não se aplica à rega manual).
 - `s_watered_since_last_report[]` — flag para reportar `pump_active=true` na leitura enviada mesmo que a bomba já tenha sido desligada antes do envio (o ciclo de rega roda e termina dentro do mesmo ciclo síncrono, antes do POST).
 
@@ -37,7 +37,11 @@ Liga o relé, e a cada 1s (até `pump_max_seconds`, trava de segurança) relê a
 
 ### `update_lamp()`
 
-Dentro da janela `light_start_min`–`light_end_min`, acende após 3 leituras seguidas abaixo de `light_min`. Como o LDR enxerga a própria lâmpada, a cada `LAMP_RECHECK_SEC` ela apaga por 1 s para medir só a luz natural e só fica apagada se houver `light_min` + 5%. O relógio vem do `now_min` de `/config`; sem nenhuma sincronização desde o boot, a lâmpada fica apagada.
+Em `LAMP_ON`/`LAMP_OFF` obedece ao dashboard (`LAMP_ON` por no máximo `LAMP_MANUAL_MAX_SEC`, 12 h, depois `lamp_return_mode`). Em `LAMP_SCHEDULE` fica acesa durante toda a janela. Em `LAMP_AUTO`, dentro da janela `light_start_min`–`light_end_min`, acende após 3 leituras seguidas abaixo de `light_min`. Como o LDR enxerga a própria lâmpada, a cada `LAMP_RECHECK_SEC` ela apaga por 1 s para medir só a luz natural e só fica apagada se houver `light_min` + 5%. O relógio vem do `now_local_min` de `/config`; sem nenhuma sincronização desde o boot, a lâmpada fica apagada.
+
+### `water_on_schedule()`
+
+Na rega programada, `due_slot()` acha o horário valendo agora (até `SCHEDULE_GRACE_MIN`, 2 h de atraso) que ainda não foi atendido. O último atendido fica na NVS e é gravado antes de regar. A rega é pulada se a terra já está em `moisture_max`.
 
 ## Resiliência (offline-first)
 
@@ -59,6 +63,7 @@ Ver `doc_agents/backend.md` para o lado servidor. Resumo do que este firmware fa
 - Um `plant_config.h` de versão anterior não compila (campos novos por planta): copie o exemplo de novo e repasse os pinos.
 - Sensores de umidade e os LDRs precisam estar em pinos **ADC1** (`GPIO32`–`GPIO39`) — ADC2 conflita com o driver Wi-Fi e não pode ser lido com Wi-Fi ativo.
 - `PUMP_ACTIVE_LEVEL` depende do módulo relé físico (muitos módulos baratos são ativos em nível baixo) — inverter isso sem checar o hardware liga a bomba permanentemente em vez de desligada no boot.
+- Vaso sem algum equipamento: `NO_SENSOR` no canal ADC ou `GPIO_NUM_NC` no relé. Só marcar "não tem" no dashboard também impede o uso, mas depois de reiniciar sem rede vale o `plant_config.h`.
 - `PLANT_CHANNEL_COUNT` vem de `sizeof(PLANT_CHANNELS)/sizeof(PLANT_CHANNELS[0])` — adicionar uma planta é só adicionar uma entrada ao array, nada mais precisa mudar no código.
 - O firmware **não valida** se o `channel` que ele envia tem uma planta cadastrada no backend — leituras de canais não cadastrados são aceitas pelo firmware e só descartadas do lado do backend (ver `doc_agents/backend.md`).
 - `backend_client.c` não é thread-safe (buffer estático global) — se algum dia este firmware ganhar mais de uma task chamando funções de rede, isso precisa ser revisto.
