@@ -65,3 +65,21 @@ CREATE TABLE IF NOT EXISTS devices (
   last_seen TEXT NOT NULL DEFAULT (datetime('now')),
   offline_notified INTEGER NOT NULL DEFAULT 0
 );
+
+-- Canais de sensor que enviaram leitura mas ainda não têm planta cadastrada (para o dashboard oferecer o vínculo).
+CREATE TABLE IF NOT EXISTS detected_channels (
+  device_id TEXT NOT NULL,
+  channel INTEGER NOT NULL,
+  moisture_pct REAL,
+  temp_c REAL,
+  humidity_pct REAL,
+  light_pct REAL,
+  last_seen TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (device_id, channel)
+);
+
+-- Câmeras que já enviaram foto.
+CREATE TABLE IF NOT EXISTS cameras (
+  camera_id TEXT PRIMARY KEY,
+  last_seen TEXT NOT NULL DEFAULT (datetime('now'))
+);

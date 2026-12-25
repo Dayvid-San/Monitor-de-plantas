@@ -14,12 +14,27 @@ public class PlantsController {
     private static final int MAX_HISTORY_HOURS = 24 * 30; // 30 dias
 
     public static void register(Javalin app) {
+        app.get("/api/equipment", PlantsController::equipment);
         app.get("/api/plants", PlantsController::list);
         app.post("/api/plants", PlantsController::create);
         app.patch("/api/plants/{id}", PlantsController::update);
         app.delete("/api/plants/{id}", PlantsController::delete);
         app.get("/api/plants/{id}/history", PlantsController::history);
         app.get("/api/plants/{id}/events", PlantsController::events);
+    }
+
+    /** Equipamentos que já falaram com o backend e ainda não estão ligados a nenhuma planta. */
+    private static void equipment(Context ctx) {
+        Map<String, Object> out = new HashMap<>();
+        out.put("channels", Database.queryAll(
+            "SELECT d.device_id, d.channel, d.moisture_pct, d.temp_c, d.humidity_pct, d.light_pct, d.last_seen " +
+            "FROM detected_channels d WHERE NOT EXISTS " +
+            "(SELECT 1 FROM plants p WHERE p.device_id = d.device_id AND p.channel = d.channel) " +
+            "ORDER BY d.device_id, d.channel"));
+        out.put("cameras", Database.queryAll(
+            "SELECT c.camera_id, c.last_seen FROM cameras c WHERE NOT EXISTS " +
+            "(SELECT 1 FROM plants p WHERE p.camera_id = c.camera_id) ORDER BY c.camera_id"));
+        ctx.json(out);
     }
 
     private static void list(Context ctx) {
@@ -47,6 +62,7 @@ public class PlantsController {
         }
 
         String species = (String) body.get("species");
+        String cameraId = body.get("camera_id") instanceof String c && !c.isBlank() ? c : null;
         int moistureMin = body.get("moisture_min") != null ? JsonUtil.asInt(body.get("moisture_min")) : 30;
         int moistureMax = body.get("moisture_max") != null ? JsonUtil.asInt(body.get("moisture_max")) : 70;
         boolean autoWater = body.get("auto_water") == null || JsonUtil.asBool(body.get("auto_water"));
@@ -54,8 +70,8 @@ public class PlantsController {
         long id;
         try {
             id = Database.update(
-                "INSERT INTO plants (name, species, device_id, channel, moisture_min, moisture_max, auto_water) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                name, species, deviceId, channel, moistureMin, moistureMax, autoWater ? 1 : 0);
+                "INSERT INTO plants (name, species, device_id, channel, moisture_min, moisture_max, auto_water, camera_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                name, species, deviceId, channel, moistureMin, moistureMax, autoWater ? 1 : 0, cameraId);
         } catch (Database.DbException e) {
             if ("SQLITE_CONSTRAINT_UNIQUE".equals(e.sqliteErrorCode)) {
                 ctx.status(409).json(Map.of("error", "Já existe uma planta cadastrada em \"" + deviceId + "\" canal " + channel));
@@ -78,7 +94,7 @@ public class PlantsController {
 
         Map<String, Object> body = ctx.bodyAsClass(Map.class);
         Map<String, Object> updates = new HashMap<>();
-        for (String field : new String[]{"name", "species", "moisture_min", "moisture_max", "auto_water"}) {
+        for (String field : new String[]{"name", "species", "moisture_min", "moisture_max", "auto_water", "camera_id"}) {
             if (body.containsKey(field)) {
                 Object value = body.get(field);
                 updates.put(field, "auto_water".equals(field) ? (JsonUtil.asBool(value) ? 1 : 0) : value);
