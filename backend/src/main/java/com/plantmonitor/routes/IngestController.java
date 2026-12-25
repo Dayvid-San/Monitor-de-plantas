@@ -49,7 +49,16 @@ public class IngestController {
 
             Map<String, Object> plant = Database.queryOne(
                 "SELECT * FROM plants WHERE device_id = ? AND channel = ?", deviceId, channel);
-            if (plant == null) continue; // canal ainda não cadastrado no dashboard
+            if (plant == null) {
+                // Canal ainda sem planta: guarda só a última leitura para o dashboard oferecer o vínculo.
+                Database.update(
+                    "INSERT INTO detected_channels (device_id, channel, moisture_pct, temp_c, humidity_pct, light_pct, last_seen) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, datetime('now')) ON CONFLICT(device_id, channel) DO UPDATE SET " +
+                    "moisture_pct = excluded.moisture_pct, temp_c = excluded.temp_c, humidity_pct = excluded.humidity_pct, " +
+                    "light_pct = excluded.light_pct, last_seen = datetime('now')",
+                    deviceId, channel, JsonUtil.asDouble(p.get("moisture_pct")), tempC, humidityPct, lightPct);
+                continue;
+            }
 
             Double moisturePct = JsonUtil.asDouble(p.get("moisture_pct"));
             boolean pumpActive = JsonUtil.asBool(p.get("pump_active"));
@@ -141,7 +150,16 @@ public class IngestController {
             return;
         }
 
+        Database.update(
+            "INSERT INTO cameras (camera_id, last_seen) VALUES (?, datetime('now')) " +
+            "ON CONFLICT(camera_id) DO UPDATE SET last_seen = datetime('now')", cameraId);
+
         Long plantId = plantIdStr != null ? Long.valueOf(plantIdStr) : null;
+        if (plantId == null) {
+            // Sem plant_id no firmware: usa a planta que o dashboard ligou a esta câmera.
+            Map<String, Object> linked = Database.queryOne("SELECT id FROM plants WHERE camera_id = ? LIMIT 1", cameraId);
+            if (linked != null) plantId = JsonUtil.asLong(linked.get("id"));
+        }
         long photoId = Database.update(
             "INSERT INTO photos (camera_id, plant_id, filepath, health_score, health_label) VALUES (?, ?, ?, ?, ?)",
             cameraId, plantId, filename, result.healthScore(), result.healthLabel());
