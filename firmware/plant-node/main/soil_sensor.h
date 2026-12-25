@@ -4,8 +4,9 @@
 
 esp_err_t soil_sensor_init(void);
 
-// Retorna umidade estimada em % (0-100), ou -1 em erro de leitura.
-int soil_sensor_read_pct(adc_channel_t channel);
+// Leitura bruta (0-4095, média de algumas amostras) de um sensor de umidade ou LDR, ou -1 em erro.
+int sensor_read_raw(adc_channel_t channel);
 
-// Retorna luminosidade relativa em % (0-100, quanto maior mais claro), ou -1 em erro.
-int light_sensor_read_pct(void);
+// Converte a leitura bruta em % (0-100) dados os brutos calibrados de 0% e de 100%.
+// Funciona nos dois sentidos (sensor capacitivo: seco = bruto MAIOR). -1 se raw for inválido.
+int sensor_raw_to_pct(int raw, int raw_0, int raw_100);

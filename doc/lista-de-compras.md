@@ -2,14 +2,16 @@
 
 # Lista de compras e pinagem
 
-## Para o nó de sensores + rega (um kit atende até 5 plantas)
+## Para o nó de sensores + rega (um kit atende até 3 plantas com lâmpada e sensor de luz próprios, ou 5 dividindo o sensor de luz)
 
 | Item | Quantidade | Observação |
 |---|---|---|
 | ESP32 DevKit (30/38 pinos) | 1 | Tipo "ESP32 DevKit V1" / ESP32-WROOM-32 com os pinos GPIO36, 39, 34, 25, 26 e 4 expostos. **Não** serve a placa "ESP32 UNO / Wemos R32" (só 1 entrada analógica) |
 | Sensor de umidade do solo capacitivo | 1 por planta | Prefira o capacitivo — o resistivo (mais barato) corrói rápido em contato com a terra molhada |
 | Sensor DHT22 (AM2302) | 1 por kit | Mede temperatura e umidade do ar, compartilhado entre todas as plantas do kit. O resistor de 10kΩ só é necessário no DHT22 solto de 4 pinos; o módulo de 3 pinos já o traz |
-| LDR + resistor 10kΩ | 1 por kit | Mede luminosidade, compartilhado |
+| LDR + resistor 10kΩ | 1 por planta com lâmpada | Mede a luz que chega na planta. Sem lâmpadas, um só para o kit basta |
+| Lâmpada LED de cultivo em 5V ou 12V, com fonte própria (opcional) | 1 por planta | Prefira baixa tensão. Não ligue 127/220V no relé perto de água sem um eletricista |
+| Canal de relé para a lâmpada (opcional) | 1 por planta | Além do relé da bomba. Confira se suporta a corrente da lâmpada |
 | Módulo relé (1 canal por planta — ex. um relé de 4 canais para 4 plantas) | 1 por planta | Prefira um com optoacoplador e "compatível com 3,3V" (alguns de 5V não disparam com o sinal do ESP32). Confira se é ativo em nível alto ou baixo (ajustado no firmware, `PUMP_ACTIVE_LEVEL`) |
 | Mini bomba de água submersível 5V/6V | 1 por planta | + um reservatório de água para cada uma |
 | Mangueira de silicone 4–6mm | 1 por planta | Da bomba até a terra do vaso |
@@ -25,7 +27,8 @@
 - Sensores de umidade: um pino por planta (ex. GPIO36 para a primeira planta, GPIO39 para a segunda, e assim por diante)
 - Relés das bombas: um pino digital por planta (ex. GPIO25, GPIO26, ...)
 - DHT22: um único pino (ex. GPIO4), com resistor de 10kΩ entre o fio de dados e o positivo
-- LDR: um único pino (ex. GPIO34), com um resistor de 10kΩ formando um divisor de tensão
+- LDR: um pino por sensor (ex. GPIO34 e GPIO35), cada um com um resistor de 10kΩ formando um divisor de tensão
+- Relés das lâmpadas: um pino digital por planta (ex. GPIO18, GPIO19)
 
 *(A pinagem exata usada na sua instalação fica registrada no arquivo de
 configuração do firmware — quem for mexer no código vê os detalhes em
@@ -51,7 +54,7 @@ Também precisa de um computador ligado o tempo todo na sua rede para o backend 
 - Ligue o GND do ESP32, do módulo relé e da fonte juntos (GND comum).
 - Mantenha a ponta da mangueira acima do nível da água do reservatório; abaixo dele, a água continua escoando por sifão depois que a bomba desliga.
 - Confira o diâmetro da saída da bomba antes de comprar a mangueira.
-- Meça cada sensor de umidade seco ao ar e na água e ajuste `SOIL_RAW_DRY`/`SOIL_RAW_WET` em `plant_config.h` — os valores de exemplo não servem para todos os sensores.
+- Calibre os sensores de cada planta no dashboard, em **Ajustar** — os valores de exemplo não servem para todos.
 - Teste cada bomba separadamente (num copo d'água, fora da terra) antes de
   instalar de vez, para confirmar que ela liga e desliga do jeito esperado.
 - O ESP32-CAM precisa que o pino **IO0** seja ligado ao terra (GND) só

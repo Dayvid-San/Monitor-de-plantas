@@ -5,7 +5,9 @@ import com.plantmonitor.util.JsonUtil;
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 
+import java.time.LocalTime;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -55,17 +57,25 @@ public class CommandsController {
     private static void config(Context ctx) {
         String deviceId = ctx.pathParam("deviceId");
         List<Map<String, Object>> rows = Database.queryAll(
-            "SELECT channel, moisture_min, moisture_max, auto_water FROM plants WHERE device_id = ? ORDER BY channel",
+            "SELECT channel, moisture_min, moisture_max, auto_water, light_min, light_start_min, light_end_min, auto_light, " +
+            "soil_raw_dry, soil_raw_wet, light_raw_dark, light_raw_bright FROM plants WHERE device_id = ? ORDER BY channel",
             deviceId);
+
+        // O ESP32 não tem relógio próprio: a hora local do servidor vai junto da config
+        // (fuso do sistema ou da env TZ) para ele saber quando a janela de luz está aberta.
+        int nowMin = LocalTime.now().toSecondOfDay() / 60;
 
         List<Map<String, Object>> response = new ArrayList<>();
         for (Map<String, Object> row : rows) {
-            response.add(Map.of(
-                "channel", row.get("channel"),
-                "moisture_min", row.get("moisture_min"),
-                "moisture_max", row.get("moisture_max"),
-                "auto_water", JsonUtil.asInt(row.get("auto_water")) != null && JsonUtil.asInt(row.get("auto_water")) == 1
-            ));
+            Map<String, Object> item = new LinkedHashMap<>();
+            for (Map.Entry<String, Object> e : row.entrySet()) {
+                // calibração ainda não feita não é enviada: o firmware usa a do plant_config.h
+                if (e.getValue() != null) item.put(e.getKey(), e.getValue());
+            }
+            item.put("auto_water", JsonUtil.asInt(row.get("auto_water")) == 1);
+            item.put("auto_light", JsonUtil.asInt(row.get("auto_light")) == 1);
+            item.put("now_min", nowMin);
+            response.add(item);
         }
         ctx.json(response);
     }

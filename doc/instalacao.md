@@ -83,6 +83,9 @@ inicial").
 > navegadores podem recusar ativar essa permissão. Veja
 > [Solução de problemas](solucao-de-problemas.md) se isso acontecer.
 
+> Se você já tinha um `plant_config.h` de uma versão anterior, copie o exemplo de
+> novo e repasse os seus pinos: cada planta ganhou os campos de luz e lâmpada.
+
 > Se você já tinha gravado uma versão anterior e existe um arquivo `sdkconfig`
 > na pasta do firmware, apague-o antes de configurar de novo — ele guarda as
 > opções antigas e ignora as novidades do `sdkconfig.defaults` (como o
@@ -106,7 +109,8 @@ Para o backend subir quando o computador liga e reiniciar se cair, use uma desta
   instruções no cabeçalho do arquivo (cria um usuário, compila e ativa o serviço).
 - **Docker:** na raiz do repositório,
   `docker build -t plant-monitor .` e depois
-  `docker run -d --restart unless-stopped -p 3000:3000 -v plant-data:/app/backend/data plant-monitor`.
+  `docker run -d --restart unless-stopped -p 3000:3000 -e TZ=America/Sao_Paulo -v plant-data:/app/backend/data plant-monitor`.
+  O `TZ` é o seu fuso horário: sem ele as lâmpadas acendem na hora errada.
   O volume `plant-data` guarda o banco e as fotos.
 
 As opções (porta, chave de API, por quantos dias guardar fotos e leituras) ficam em

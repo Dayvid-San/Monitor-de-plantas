@@ -26,9 +26,9 @@
       <label>Espécie<input name="species" placeholder="Nephrolepis exaltata" /></label>
       <label>Device ID (ESP32)<input name="device_id" required placeholder="esp32-node-1" /></label>
       <label>Canal<input name="channel" type="number" min="0" required placeholder="0" /></label>
-      <label>Umidade mín. (%)<input name="moisture_min" type="number" min="0" max="100" value="30" /></label>
-      <label>Umidade máx. (%)<input name="moisture_max" type="number" min="0" max="100" value="60" /></label>
+      <div class="needs-fields"></div>
       <label class="checkbox"><input name="auto_water" type="checkbox" checked /> Rega automática</label>
+      <label class="checkbox"><input name="auto_light" type="checkbox" /> Lâmpada automática</label>
       <div class="form-actions">
         <button type="submit" class="btn btn--primary">Salvar</button>
         <button type="button" id="btn-cancel-new-plant" class="btn btn--ghost">Cancelar</button>
@@ -39,9 +39,45 @@
   <main id="plants-grid" class="plants-grid">
     <p id="empty-state" class="empty-state" hidden>
       Nenhuma planta cadastrada ainda. Clique em "+ Nova planta" para começar
-      — ou rode <code>npm run simulate</code> no backend para testar com dados falsos.
+      — ou rode <code>java -jar target/plant-monitor-backend.jar simulate</code> no backend para testar com dados falsos.
     </p>
   </main>
+
+  <dialog id="needs-dialog" class="dialog">
+    <form id="needs-form" class="form-grid">
+      <h2 class="dialog__title"></h2>
+      <div class="needs-fields"></div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="form-actions">
+        <button type="submit" class="btn btn--primary">Salvar</button>
+        <button type="button" class="btn btn--ghost dialog__close">Fechar</button>
+      </div>
+    </form>
+    <section class="calibration">
+      <h3>Calibrar sensores</h3>
+      <p class="hint">Antes, desligue “Rega auto” e “Lâmpada auto” desta planta, para a bomba não ligar com o sensor fora da terra. Deixe o sensor na condição indicada, espere 2 minutos e toque no botão. Faça os dois pontos de cada sensor.</p>
+      <div class="calibration__row"><span>Umidade</span>
+        <button type="button" class="btn btn--ghost" data-point="dry">Seco ao ar</button>
+        <button type="button" class="btn btn--ghost" data-point="wet">Na água</button>
+      </div>
+      <div class="calibration__row"><span>Luz</span>
+        <button type="button" class="btn btn--ghost" data-point="dark">No escuro</button>
+        <button type="button" class="btn btn--ghost" data-point="bright">Sol forte</button>
+      </div>
+      <p class="calibration__status hint" role="status"></p>
+    </section>
+  </dialog>
+
+  <template id="needs-fields-template">
+    <label class="span-all">Tipo de planta
+      <select name="profile"><option value="">Escolha para preencher um ponto de partida</option></select>
+    </label>
+    <label>Umidade mín. (%)<input name="moisture_min" type="number" min="0" max="100" value="30" required /></label>
+    <label>Umidade máx. (%)<input name="moisture_max" type="number" min="0" max="100" value="60" required /></label>
+    <label>Luz mín. (%)<input name="light_min" type="number" min="0" max="100" value="40" required /></label>
+    <label>Lâmpada a partir de<input name="light_start" type="time" value="07:00" required /></label>
+    <label>Lâmpada até<input name="light_end" type="time" value="19:00" required /></label>
+  </template>
 
   <template id="plant-card-template">
     <article class="plant-card">
@@ -73,11 +109,18 @@
         </div>
         <div class="stat">
           <span class="stat__label">Luz</span>
-          <span class="stat__value stat__light">--%</span>
+          <span class="stat__value"><span class="stat__light">--%</span> <span class="stat__lamp" hidden>💡 acesa</span></span>
         </div>
       </div>
 
+      <p class="lockout" role="alert" hidden>Rega automática suspensa: a umidade não subiu. Verifique reservatório e mangueira e toque em “Regar agora”.</p>
+
       <canvas class="plant-card__chart" height="120"></canvas>
+
+      <section class="waterings">
+        <h4>Últimas regas</h4>
+        <ul class="waterings__list"></ul>
+      </section>
 
       <p class="plant-card__updated">Sem leituras ainda</p>
 
@@ -85,9 +128,13 @@
         <button class="btn btn--primary btn-water">💧 Regar agora</button>
         <label class="switch">
           <input type="checkbox" class="toggle-auto-water" />
-          <span>Auto</span>
+          <span>Rega auto</span>
         </label>
-        <button class="btn btn--ghost btn-edit">Limiares</button>
+        <label class="switch">
+          <input type="checkbox" class="toggle-auto-light" />
+          <span>Lâmpada auto</span>
+        </label>
+        <button class="btn btn--ghost btn-edit">Ajustar</button>
         <button class="btn btn--danger btn-delete">Remover</button>
       </footer>
     </article>

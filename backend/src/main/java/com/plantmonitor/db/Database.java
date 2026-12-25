@@ -54,6 +54,7 @@ public class Database {
                 st.execute("PRAGMA foreign_keys=ON");
             }
             applySchema();
+            addMissingColumns();
         } catch (SQLException e) {
             throw new RuntimeException("Falha ao abrir o banco de dados", e);
         }
@@ -78,6 +79,34 @@ public class Database {
                 if (!trimmed.isEmpty()) {
                     st.execute(trimmed);
                 }
+            }
+        }
+    }
+
+    // CREATE TABLE IF NOT EXISTS não altera tabelas já criadas: bancos de versões
+    // anteriores recebem aqui as colunas novas (mesma definição do schema.sql).
+    private static final String[][] ADDED_COLUMNS = {
+        {"plants", "light_min", "INTEGER NOT NULL DEFAULT 40"},
+        {"plants", "light_start_min", "INTEGER NOT NULL DEFAULT 420"},
+        {"plants", "light_end_min", "INTEGER NOT NULL DEFAULT 1140"},
+        {"plants", "auto_light", "INTEGER NOT NULL DEFAULT 0"},
+        {"plants", "soil_raw_dry", "INTEGER"},
+        {"plants", "soil_raw_wet", "INTEGER"},
+        {"plants", "light_raw_dark", "INTEGER"},
+        {"plants", "light_raw_bright", "INTEGER"},
+        {"plants", "water_lockout", "INTEGER NOT NULL DEFAULT 0"},
+        {"readings", "soil_raw", "INTEGER"},
+        {"readings", "light_raw", "INTEGER"},
+        {"readings", "lamp_on", "INTEGER NOT NULL DEFAULT 0"},
+    };
+
+    private static void addMissingColumns() throws SQLException {
+        for (String[] c : ADDED_COLUMNS) {
+            boolean exists = queryAll("PRAGMA table_info(" + c[0] + ")").stream()
+                .anyMatch(row -> c[1].equals(row.get("name")));
+            if (exists) continue;
+            try (Statement st = connection.createStatement()) {
+                st.execute("ALTER TABLE " + c[0] + " ADD COLUMN " + c[1] + " " + c[2]);
             }
         }
     }

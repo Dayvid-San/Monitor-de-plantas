@@ -47,7 +47,7 @@ Java 17 + Maven, servidor web **Javalin 6** (embutido sobre Jetty), `sqlite-jdbc
 ## Contratos das rotas
 
 ### `POST /api/ingest/sensors`
-Body: `{ device_id, temp_c, humidity_pct, light_pct, plants: [{ channel, moisture_pct, pump_active }] }` (os três campos de ambiente e `moisture_pct` aceitam `null`). Para cada item de `plants`, busca a planta por `(device_id, channel)`; **se não achar, ignora silenciosamente** esse item (não é erro — permite que o dispositivo rode com canais ainda não cadastrados no dashboard). Grava em `readings`, transmite `reading:new`, e se `pump_active` for true roda `checkPumpEffectiveness()` (dispara evento `pump_ineffective` + push se a bomba esteve ativa nas últimas 6 leituras seguidas sem a umidade subir — não dispara para regas isoladas/manuais).
+Body: `{ device_id, temp_c, humidity_pct, light_pct, plants: [{ channel, moisture_pct, pump_active, soil_raw, light_pct, light_raw, lamp_on, water_lockout }], waterings: [{ uid, channel, reason, duration_s, moisture_before, moisture_after, age_s }] }`. O `light_pct` da planta tem prioridade sobre o do dispositivo; os campos novos são opcionais (firmware antigo não manda). `waterings` vai para a tabela de mesmo nome, deduplicado por `(plant_id, uid)` (os três campos de ambiente e `moisture_pct` aceitam `null`). Para cada item de `plants`, busca a planta por `(device_id, channel)`; **se não achar, ignora silenciosamente** esse item (não é erro — permite que o dispositivo rode com canais ainda não cadastrados no dashboard). Grava em `readings`, transmite `reading:new`, e, quando `water_lockout` passa de falso para verdadeiro, grava evento `pump_ineffective` + push (`updateLockout()`; quem detecta que a rega não surte efeito é o ESP32).
 
 ### `POST /api/ingest/photo`
 Multipart (limite 5MB checado manualmente via `UploadedFile.size()` — acima disso responde `400` direto, sem depender de exceção do Jetty). Campos: `camera_id` (obrigatório, aceito via form field ou query param), `plant_id` (opcional, **não validado contra a tabela `plants`** — confia no valor configurado no firmware). Arquivo no campo `photo`. Salva em `data/photos/<camera_id>-<timestamp>-<random>.jpg`, roda `ImageAnalysisService.analyzePhoto()` — se a imagem for inválida/corrompida (`ImageIO.read` retorna `null`), o arquivo salvo é apagado e a rota responde `400` em vez de deixar a exceção subir. Se a análise for bem-sucedida, grava em `photos`, transmite `photo:new`, e se `health_label` for `"critico"` grava evento `health_critical` + push.
@@ -56,18 +56,20 @@ Multipart (limite 5MB checado manualmente via `UploadedFile.size()` — acima di
 Retorna comandos pendentes (`action`, `channel`) para aquele `device_id` e **marca todos como consumidos nessa mesma chamada** — não há confirmação de execução vindo do dispositivo, é fire-and-forget.
 
 ### `GET /api/devices/:deviceId/config`
-Retorna, por canal, `moisture_min`/`moisture_max`/`auto_water` atuais da tabela `plants` — é assim que o toggle "Auto" e a edição de limiares do dashboard chegam ao ESP32 (ver `doc_agents/firmware-plant-node.md`).
+Retorna, por canal, `moisture_min`/`moisture_max`/`auto_water`, `light_min`/`light_start_min`/`light_end_min`/`auto_light`, a calibração (`soil_raw_*`, `light_raw_*`, omitida se não feita) e `now_min` (hora local do servidor, que é o relógio das lâmpadas), a partir da tabela `plants` — é assim que o toggle "Auto" e a edição de limiares do dashboard chegam ao ESP32 (ver `doc_agents/firmware-plant-node.md`).
 
 ### `POST /api/plants/:id/water-now`
 Só enfileira uma linha em `commands`; não fala com o dispositivo diretamente (não há conexão persistente com o ESP32).
 
 ### `PlantsController`
-CRUD padrão + `GET /:id/history?hours=N` (default 48, **limitado a `MAX_HISTORY_HOURS` = 720 horas/30 dias** — valores maiores, negativos ou não numéricos são normalizados em vez de dar erro) + `GET /:id/events` (últimos 50). `POST /` com `(device_id, channel)` já existente responde `409` com mensagem clara (captura `Database.DbException` com `sqliteErrorCode == "SQLITE_CONSTRAINT_UNIQUE"`) em vez de deixar o erro cru subir. `DELETE /:id` — como `readings`/`events` têm `ON DELETE CASCADE` e `photos.plant_id` tem `ON DELETE SET NULL`, apagar uma planta apaga seu histórico de leituras/eventos mas **as fotos permanecem no disco e no banco**, só perdem o vínculo.
+CRUD padrão + `GET /:id/history?hours=N` (default 48, **limitado a `MAX_HISTORY_HOURS` = 720 horas/30 dias** — valores maiores, negativos ou não numéricos são normalizados em vez de dar erro) + `GET /:id/events` (últimos 50) + `GET /:id/waterings` (últimas 50; `moisture_later` é a primeira leitura entre 10 e 60 min depois) + `POST /:id/calibrate` (`{point: dry|wet|dark|bright}` grava a última leitura bruta, de no máximo 3 min, como extremo do sensor; `409` sem leitura recente ou se os dois pontos forem quase iguais). Faixas inválidas (mín. ≥ máx., janela de luz invertida) respondem `400`. `POST /` com `(device_id, channel)` já existente responde `409` com mensagem clara (captura `Database.DbException` com `sqliteErrorCode == "SQLITE_CONSTRAINT_UNIQUE"`) em vez de deixar o erro cru subir. `DELETE /:id` — como `readings`/`events` têm `ON DELETE CASCADE` e `photos.plant_id` tem `ON DELETE SET NULL`, apagar uma planta apaga seu histórico de leituras/eventos mas **as fotos permanecem no disco e no banco**, só perdem o vínculo.
 
 ## Modelo de dados (`src/main/resources/schema.sql`)
 
 - `plants` — identidade real é `(device_id, channel)` (UNIQUE constraint), não o nome.
 - `readings` — série temporal por `plant_id`.
+- `waterings` — uma linha por ciclo de bomba; segue a retenção de `events`.
+- Coluna nova em tabela existente: além do `schema.sql`, incluir em `Database.ADDED_COLUMNS`, que faz o `ALTER TABLE` nos bancos já criados.
 - `photos` — por `camera_id`, com `plant_id` opcional.
 - `events` — log usado tanto para exibir no dashboard quanto como histórico de quando um push foi disparado.
 - `commands` — fila de comandos pendentes por `(device_id, channel)`, consumidos uma vez.

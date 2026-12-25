@@ -6,12 +6,13 @@
 #include <stdlib.h>
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "cJSON.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "backend_client";
 
-#define RESPONSE_BUF_SIZE 1024
+#define RESPONSE_BUF_SIZE 4096 // /config usa ~300 bytes por planta
 static char s_response_buf[RESPONSE_BUF_SIZE];
 static int s_response_len;
 
@@ -37,13 +38,27 @@ static void add_api_key(esp_http_client_handle_t client)
     }
 }
 
+static void add_int_or_null(cJSON *obj, const char *name, int value)
+{
+    if (value < 0) cJSON_AddNullToObject(obj, name);
+    else cJSON_AddNumberToObject(obj, name, value);
+}
+
+// -1 quando o campo não veio (backend antigo ou calibração ainda não feita).
+static int get_int(const cJSON *obj, const char *name)
+{
+    const cJSON *item = cJSON_GetObjectItem(obj, name);
+    return cJSON_IsNumber(item) ? item->valueint : -1;
+}
+
 static void build_url(char *out, size_t out_size, const char *path)
 {
     snprintf(out, out_size, "http://%s:%d%s", CONFIG_PLANT_BACKEND_HOST, CONFIG_PLANT_BACKEND_PORT, path);
 }
 
-esp_err_t backend_send_readings(const char *device_id, float temp_c, float humidity_pct, float light_pct,
-                                 const plant_reading_t *readings, size_t count)
+esp_err_t backend_send_readings(const char *device_id, float temp_c, float humidity_pct,
+                                 const plant_reading_t *readings, size_t count,
+                                 uint32_t boot_id, const watering_t *waterings, size_t watering_count)
 {
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "device_id", device_id);
@@ -54,9 +69,6 @@ esp_err_t backend_send_readings(const char *device_id, float temp_c, float humid
     if (isnan(humidity_pct)) cJSON_AddNullToObject(root, "humidity_pct");
     else cJSON_AddNumberToObject(root, "humidity_pct", humidity_pct);
 
-    if (isnan(light_pct)) cJSON_AddNullToObject(root, "light_pct");
-    else cJSON_AddNumberToObject(root, "light_pct", light_pct);
-
     cJSON *plants = cJSON_AddArrayToObject(root, "plants");
     for (size_t i = 0; i < count; i++) {
         cJSON *p = cJSON_CreateObject();
@@ -64,7 +76,28 @@ esp_err_t backend_send_readings(const char *device_id, float temp_c, float humid
         if (isnan(readings[i].moisture_pct)) cJSON_AddNullToObject(p, "moisture_pct");
         else cJSON_AddNumberToObject(p, "moisture_pct", readings[i].moisture_pct);
         cJSON_AddBoolToObject(p, "pump_active", readings[i].pump_active);
+        add_int_or_null(p, "soil_raw", readings[i].soil_raw);
+        add_int_or_null(p, "light_pct", readings[i].light_pct);
+        add_int_or_null(p, "light_raw", readings[i].light_raw);
+        cJSON_AddBoolToObject(p, "lamp_on", readings[i].lamp_on);
+        cJSON_AddBoolToObject(p, "water_lockout", readings[i].water_lockout);
         cJSON_AddItemToArray(plants, p);
+    }
+
+    cJSON *water = cJSON_AddArrayToObject(root, "waterings");
+    for (size_t i = 0; i < watering_count; i++) {
+        const watering_t *w = &waterings[i];
+        char uid[32];
+        snprintf(uid, sizeof(uid), "%08lx-%lu", (unsigned long)boot_id, (unsigned long)w->seq);
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "uid", uid);
+        cJSON_AddNumberToObject(o, "channel", w->channel);
+        cJSON_AddStringToObject(o, "reason", w->manual ? "manual" : "auto");
+        cJSON_AddNumberToObject(o, "duration_s", w->duration_s);
+        add_int_or_null(o, "moisture_before", w->moisture_before);
+        add_int_or_null(o, "moisture_after", w->moisture_after);
+        cJSON_AddNumberToObject(o, "age_s", (double)((esp_timer_get_time() - w->ended_us) / 1000000));
+        cJSON_AddItemToArray(water, o);
     }
 
     char *json_str = cJSON_PrintUnformatted(root);
@@ -156,9 +189,10 @@ esp_err_t backend_fetch_commands(const char *device_id, pending_command_t *out_c
 }
 
 esp_err_t backend_fetch_config(const char *device_id, remote_plant_config_t *out_configs,
-                                size_t max_configs, size_t *out_count)
+                                size_t max_configs, size_t *out_count, int *out_now_min)
 {
     *out_count = 0;
+    *out_now_min = -1;
     s_response_len = 0;
     s_response_buf[0] = '\0';
 
@@ -203,6 +237,15 @@ esp_err_t backend_fetch_config(const char *device_id, remote_plant_config_t *out
         out_configs[*out_count].moisture_min = min->valueint;
         out_configs[*out_count].moisture_max = max->valueint;
         out_configs[*out_count].auto_water = cJSON_IsTrue(auto_water);
+        out_configs[*out_count].auto_light = cJSON_IsTrue(cJSON_GetObjectItem(item, "auto_light"));
+        out_configs[*out_count].light_min = get_int(item, "light_min");
+        out_configs[*out_count].light_start_min = get_int(item, "light_start_min");
+        out_configs[*out_count].light_end_min = get_int(item, "light_end_min");
+        out_configs[*out_count].soil_raw_dry = get_int(item, "soil_raw_dry");
+        out_configs[*out_count].soil_raw_wet = get_int(item, "soil_raw_wet");
+        out_configs[*out_count].light_raw_dark = get_int(item, "light_raw_dark");
+        out_configs[*out_count].light_raw_bright = get_int(item, "light_raw_bright");
+        *out_now_min = get_int(item, "now_min");
         (*out_count)++;
     }
 

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Home plant monitoring + auto-watering system. Three independently-deployed pieces communicate over plain HTTP/JSON (and one raw WebSocket) on the home LAN (no message broker):
 
-- `firmware/plant-node` — ESP-IDF (C) firmware for an ESP32 that reads soil moisture / DHT22 / LDR sensors for several plants and drives a relay per plant to water them.
+- `firmware/plant-node` — ESP-IDF (C) firmware for an ESP32 that reads soil moisture / DHT22 / LDR sensors for several plants and drives relays per plant: a pump to water it and, optionally, a grow lamp.
 - `firmware/plant-cam` — ESP-IDF (C) firmware for an ESP32-CAM that takes periodic photos and uploads them.
 - `backend/` — Java/Maven server (Javalin): ingests sensor data and photos, stores history in SQLite, runs a color-heuristic "plant health" check on photos, pushes live updates to the dashboard over a raw WebSocket, and sends Web Push notifications.
 - `frontend/` — a plain HTML/CSS/JS PWA dashboard, served as static files directly by the backend.
@@ -48,7 +48,7 @@ idf.py build
 idf.py -p /dev/ttyUSB0 flash monitor
 ```
 
-- `plant-node` will not build until `main/plant_config.h` exists — copy it from the checked-in `main/plant_config.example.h`. It defines the per-channel pin mapping (`PLANT_CHANNELS[]`), soil-sensor ADC calibration constants, and relay polarity (`PUMP_ACTIVE_LEVEL`); it's gitignored because it's hardware-specific.
+- `plant-node` will not build until `main/plant_config.h` exists — copy it from the checked-in `main/plant_config.example.h`. It defines the per-channel pin mapping (`PLANT_CHANNELS[]`: soil and light ADC channels, pump and lamp GPIOs, fallback soil calibration) and relay polarity (`PUMP_ACTIVE_LEVEL`, `LAMP_ACTIVE_LEVEL`); it's gitignored because it's hardware-specific.
 - `plant-cam` depends on the `espressif/esp32-camera` component pulled by the ESP-IDF component manager (declared in `main/idf_component.yml`) — the first build needs internet access to fetch it into `managed_components/`.
 - Each firmware project's `build/`, `sdkconfig`, and `managed_components/` are generated/local and gitignored.
 
@@ -91,15 +91,21 @@ Decisions baked into the code that matter for making consistent changes:
 
 12. **Firmware keeps going offline-first.** `wifi_connect_start()` waits at most 30 s and returns `ESP_ERR_TIMEOUT` (callers must not abort); reconnection is unlimited in the background. `plant-node` also has a task watchdog (30 s, `sdkconfig.defaults`) and an empty-reservoir lockout: after `PUMP_MAX_FAILED_CYCLES` (3) auto-waterings without moisture reaching `moisture_min`, auto-watering for that channel pauses until moisture recovers, a manual `water_now` arrives, or reboot. Existing `sdkconfig` files don't pick up new `sdkconfig.defaults` — delete `sdkconfig` and reconfigure.
 
+13. **Lamp logic also lives on the ESP32** (`update_lamp()` in `plant-node/main/main.c`), one lamp and one LDR per plant. Inside the plant's time window it turns on after 3 consecutive readings below `light_min`. The LDR sees its own lamp, so every `LAMP_RECHECK_SEC` (30 min) the lamp goes off for 1 s to measure natural light. The ESP32 has no clock: `/config` carries the server's local time as `now_min` (set `TZ` in Docker), and until the first sync lamps stay off.
+
+14. **Waterings are queued on the device until the backend answers 201**, with a `uid` (boot id + sequence) so a resend isn't stored twice, and `age_s` so an offline watering gets its real time. Suspension after failed cycles is detected by the device (`water_lockout`) and the backend only notifies on the transition.
+
+15. **Schema changes need two edits**: `schema.sql` (new databases) and `Database.ADDED_COLUMNS` (existing ones, since `CREATE TABLE IF NOT EXISTS` never alters a table).
+
 ## Backend request contracts
 
-- `IngestController` — device-facing writes: `POST /api/ingest/sensors` (`{device_id, temp_c, humidity_pct, light_pct, plants:[{channel, moisture_pct, pump_active}]}`) and `POST /api/ingest/photo` (multipart; fields `camera_id`, optional `plant_id`, file field `photo`).
+- `IngestController` — device-facing writes: `POST /api/ingest/sensors` (`{device_id, temp_c, humidity_pct, light_pct?, plants:[{channel, moisture_pct, pump_active, soil_raw?, light_pct?, light_raw?, lamp_on?, water_lockout?}], waterings?:[{uid, channel, reason, duration_s, moisture_before, moisture_after, age_s}]}`; fields marked `?` are absent in older firmware) and `POST /api/ingest/photo` (multipart; fields `camera_id`, optional `plant_id`, file field `photo`).
 - `CommandsController` — device-facing reads: `GET /api/devices/:deviceId/commands`, `GET /api/devices/:deviceId/config`; dashboard-facing: `POST /api/plants/:id/water-now`.
-- `PlantsController` — dashboard CRUD for plants plus `/history` and `/events`.
+- `PlantsController` — dashboard CRUD for plants plus `/history`, `/events`, `/waterings` and `POST /calibrate` (`{point: dry|wet|dark|bright}`).
 - `PushController` — Web Push VAPID public key + subscribe.
 
-WebSocket events broadcast to the dashboard via `SocketHub.broadcast(type, payload)` (see `IngestController`, `SchedulerService`): `reading:new`, `photo:new`, `event:new`.
+WebSocket events broadcast to the dashboard via `SocketHub.broadcast(type, payload)` (see `IngestController`, `SchedulerService`): `reading:new`, `photo:new`, `event:new`, `watering:new`, `plant:lockout`.
 
 ## Data model
 
-See `backend/src/main/resources/schema.sql` (SQLite via `sqlite-jdbc`, WAL mode). Tables: `plants` (identity is `device_id`+`channel`), `readings` (time series per plant), `photos` (per camera, optionally linked to a plant), `events` (notification/log history), `commands` (pending device commands, consumed once), `push_subscriptions`, `devices` (last-seen tracking for the offline-alert job in `SchedulerService`, a `ScheduledExecutorService` firing every 5 minutes).
+See `backend/src/main/resources/schema.sql` (SQLite via `sqlite-jdbc`, WAL mode). Tables: `plants` (identity is `device_id`+`channel`), `readings` (time series per plant), `waterings` (one row per pump cycle), `photos` (per camera, optionally linked to a plant), `events` (notification/log history), `commands` (pending device commands, consumed once), `push_subscriptions`, `devices` (last-seen tracking for the offline-alert job in `SchedulerService`, a `ScheduledExecutorService` firing every 5 minutes).

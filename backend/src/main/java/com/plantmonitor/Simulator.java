@@ -35,6 +35,10 @@ public class Simulator {
         final String species;
         double moisture;
         boolean justWatered;
+        boolean lampOn;
+        // valores da config do backend, como no firmware; atualizados a cada leitura
+        int moistureMin = 30, moistureMax = 65, lightMin = 40;
+        boolean autoWater = true, autoLight;
 
         ChannelState(int channel, String name, String species, double moisture) {
             this.channel = channel;
@@ -43,6 +47,11 @@ public class Simulator {
             this.moisture = moisture;
         }
     }
+
+    private static final String BOOT_ID = Long.toHexString(System.currentTimeMillis());
+    private static final List<Map<String, Object>> pendingWaterings = new ArrayList<>();
+    private static int wateringSeq;
+    private static double dayPhase; // um "dia" de luz natural dura 40 leituras
 
     private static final List<ChannelState> channels = List.of(
         new ChannelState(0, "Samambaia (simulada)", "Nephrolepis exaltata", 55),
@@ -110,31 +119,65 @@ public class Simulator {
                 for (ChannelState ch : channels) {
                     if (ch.channel == channel) {
                         System.out.println("[comando] Regando manualmente canal " + ch.channel + " (" + ch.name + ")");
-                        ch.moisture = Math.min(70, ch.moisture + 20);
-                        ch.justWatered = true;
+                        water(ch, "manual");
                     }
                 }
             }
         }
     }
 
-    private static void sendReadings() throws Exception {
+    private static synchronized void water(ChannelState ch, String reason) {
+        double before = ch.moisture;
+        ch.moisture = Math.min(ch.moistureMax, before + 25);
+        ch.justWatered = true;
+        Map<String, Object> w = new LinkedHashMap<>();
+        w.put("uid", BOOT_ID + "-" + wateringSeq++);
+        w.put("channel", ch.channel);
+        w.put("reason", reason);
+        w.put("duration_s", (int) Math.max(1, Math.round((ch.moisture - before) / 3)));
+        w.put("moisture_before", Math.round(before));
+        w.put("moisture_after", Math.round(ch.moisture));
+        w.put("age_s", 0);
+        pendingWaterings.add(w);
+    }
+
+    private static void refreshConfig() throws Exception {
+        for (JsonNode c : apiGet("/api/devices/" + DEVICE_ID + "/config")) {
+            for (ChannelState ch : channels) {
+                if (ch.channel != c.path("channel").asInt()) continue;
+                ch.moistureMin = c.path("moisture_min").asInt();
+                ch.moistureMax = c.path("moisture_max").asInt();
+                ch.autoWater = c.path("auto_water").asBoolean();
+                ch.autoLight = c.path("auto_light").asBoolean();
+                ch.lightMin = c.path("light_min").asInt();
+            }
+        }
+    }
+
+    private static synchronized void sendReadings() throws Exception {
+        refreshConfig();
+        dayPhase += 2 * Math.PI / 40;
+        double naturalLight = Math.max(0, 80 * Math.sin(dayPhase));
         List<Map<String, Object>> plants = new ArrayList<>();
         for (ChannelState ch : channels) {
             ch.moisture = jitter(ch.moisture - 0.6, 1.5);
-            boolean pumpActive = false;
-            if (ch.moisture < 30) {
-                pumpActive = true;
-                ch.moisture += 15;
-            }
+            if (ch.autoWater && ch.moisture < ch.moistureMin) water(ch, "auto");
             ch.moisture = Math.max(5, Math.min(95, ch.moisture));
-            boolean reportedPumpActive = pumpActive || ch.justWatered;
+            // ignora o horário da lâmpada: o "dia" simulado não acompanha o relógio
+            ch.lampOn = ch.autoLight && naturalLight < ch.lightMin;
+            double light = Math.min(100, naturalLight + (ch.lampOn ? 50 : 0));
+            boolean reportedPumpActive = ch.justWatered;
             ch.justWatered = false;
 
             Map<String, Object> plantPayload = new LinkedHashMap<>();
             plantPayload.put("channel", ch.channel);
             plantPayload.put("moisture_pct", Math.round(ch.moisture * 10) / 10.0);
             plantPayload.put("pump_active", reportedPumpActive);
+            plantPayload.put("soil_raw", (int) (2800 - 16 * ch.moisture));
+            plantPayload.put("light_pct", Math.round(light));
+            plantPayload.put("light_raw", (int) (light * 40.95));
+            plantPayload.put("lamp_on", ch.lampOn);
+            plantPayload.put("water_lockout", false);
             plants.add(plantPayload);
         }
 
@@ -142,10 +185,11 @@ public class Simulator {
         payload.put("device_id", DEVICE_ID);
         payload.put("temp_c", Math.round(jitter(23, 1.5) * 10) / 10.0);
         payload.put("humidity_pct", Math.round(jitter(55, 5)));
-        payload.put("light_pct", Math.round(jitter(60, 15)));
         payload.put("plants", plants);
+        payload.put("waterings", pendingWaterings);
 
         apiPost("/api/ingest/sensors", payload);
+        pendingWaterings.clear();
 
         StringBuilder log = new StringBuilder();
         for (Map<String, Object> p : plants) {

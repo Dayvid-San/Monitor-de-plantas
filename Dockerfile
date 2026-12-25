@@ -1,7 +1,7 @@
 # Backend + dashboard numa imagem só. Build a partir da raiz do repositório:
 #   docker build -t plant-monitor .
 #   docker run -d --restart unless-stopped -p 3000:3000 -v plant-data:/app/backend/data \
-#     -e DEVICE_API_KEY=troque-esta-chave plant-monitor
+#     -e TZ=America/Sao_Paulo -e DEVICE_API_KEY=troque-esta-chave plant-monitor
 FROM maven:3.9-eclipse-temurin-17 AS build
 WORKDIR /src
 COPY backend/pom.xml backend/pom.xml

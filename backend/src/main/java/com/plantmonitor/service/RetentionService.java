@@ -20,7 +20,7 @@ public class RetentionService {
     public static final int DEFAULT_EVENTS_DAYS = 180;
     private static final int CONSUMED_COMMANDS_DAYS = 7;
 
-    public record Result(int readings, int photos, int events, int commands) {}
+    public record Result(int readings, int photos, int events, int waterings, int commands) {}
 
     public static void start() {
         ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -59,8 +59,10 @@ public class RetentionService {
         int photos = photosDays > 0 ? purgePhotos(photosDays) : 0;
         int readings = readingsDays > 0 ? deleteOlderThan("readings", "ts", readingsDays) : 0;
         int events = eventsDays > 0 ? deleteOlderThan("events", "ts", eventsDays) : 0;
+        // histórico de regas segue o prazo dos eventos
+        int waterings = eventsDays > 0 ? deleteOlderThan("waterings", "ts", eventsDays) : 0;
         int commands = deleteConsumedCommands();
-        return new Result(readings, photos, events, commands);
+        return new Result(readings, photos, events, waterings, commands);
     }
 
     private static int purgePhotos(int days) {

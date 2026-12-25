@@ -29,9 +29,10 @@ pior a nota). Serve como um alerta para você dar uma olhada, não substitui
 seu próprio julgamento.
 
 **Uma planta pode compartilhar sensor de temperatura/luz com outra?**
-Sim — o sensor de temperatura/umidade do ar e o de luz são compartilhados
-entre todas as plantas ligadas ao mesmo ESP32 (só a umidade do solo é
-individual, um sensor por vaso).
+Sim — o sensor de temperatura/umidade do ar é compartilhado entre todas as
+plantas ligadas ao mesmo ESP32. O de luz pode ser dividido, mas o ideal é um
+por planta quando cada uma tem a sua lâmpada. A umidade do solo é sempre
+individual, um sensor por vaso.
 
 **O que acontece se o backend (computador) ficar desligado por um tempo?**
 A rega automática continua funcionando normalmente — essa decisão é tomada

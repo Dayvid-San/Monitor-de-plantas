@@ -84,7 +84,7 @@ body {
   gap: 12px;
 }
 .form-grid label { display: flex; flex-direction: column; font-size: 0.8rem; color: var(--text-muted); gap: 4px; }
-.form-grid input { padding: 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
+.form-grid input, .form-grid select { padding: 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 .form-grid .checkbox { flex-direction: row; align-items: center; }
 .form-actions { display: flex; gap: 8px; align-items: end; }
 
@@ -171,6 +171,32 @@ body {
 }
 
 .switch { display: flex; align-items: center; gap: 4px; font-size: 0.8rem; color: var(--text-muted); }
+
+.span-all, .dialog__title, .form-error { grid-column: 1 / -1; }
+.dialog__title { margin: 0; font-size: 1.1rem; }
+.form-error { margin: 0; color: var(--crit); font-size: 0.85rem; }
+.hint { margin: 0; font-size: 0.8rem; color: var(--text-muted); }
+
+.dialog {
+  width: min(560px, calc(100vw - 24px));
+  padding: 20px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+}
+.dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
+.calibration { display: flex; flex-direction: column; gap: 10px; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+.calibration h3 { margin: 0; font-size: 0.95rem; }
+.calibration__row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.calibration__row span { width: 72px; font-size: 0.85rem; }
+.calibration .is-done::after { content: ' ✓'; color: var(--ok); }
+
+.lockout { margin: 0; padding: 8px 10px; border-radius: 8px; background: #fdecea; color: var(--crit); font-size: 0.8rem; }
+.stat__lamp { font-size: 0.75rem; font-weight: 400; color: var(--text-muted); white-space: nowrap; }
+.waterings h4 { margin: 0 0 4px; font-size: 0.8rem; }
+.waterings__list { margin: 0; padding: 0; list-style: none; font-size: 0.75rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.waterings__list li + li { margin-top: 3px; }
 
 @media (max-width: 480px) {
   .topbar { flex-direction: column; align-items: flex-start; }
