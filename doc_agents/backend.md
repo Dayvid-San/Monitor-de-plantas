@@ -30,7 +30,7 @@ Java 17 + Maven, servidor web **Javalin 6** (embutido sobre Jetty), `sqlite-jdbc
 
 ## Segurança, retenção e testes
 
-- `service/GatewayAgent` — conexão de saída com `gateway/` (só com `GATEWAY_URL`). A lista de rotas permitidas repete a do `Gateway`; mude as duas juntas. Ver `doc/acesso-de-fora.md`.
+- `service/FamilyAppLink` — conexão de saída com a API do app da família (só com `FAMILY_APP_URL`). `ALLOWED` lista tudo o que pode ser pedido de fora. Ver `doc/acesso-de-fora.md`.
 - `util/ApiKeyGuard` — se `DEVICE_API_KEY` estiver definida, exige `X-API-Key` em `/api/ingest/*` e `/api/devices/*` (401 com `ctx.skipRemainingHandlers()`; não lançar `UnauthorizedResponse`, o handler `Exception.class` de `App` o transformaria em 500). Rotas do dashboard ficam abertas de propósito.
 - `service/RetentionService` — limpeza diária (leituras 90 d, fotos 30 d + arquivo, eventos 180 d, comandos consumidos 7 d); env `*_RETENTION_DAYS`, `0` desliga. O caminho do arquivo da foto passa por `new File(..).getName()` para nunca sair de `PHOTOS_DIR`.
 - `App.create(apiKey, corsOrigins)` monta o servidor sem iniciar jobs; `App.start()` lê o ambiente, agenda `SchedulerService`/`RetentionService` e sobe. CORS só existe se `CORS_ORIGINS` estiver definida.

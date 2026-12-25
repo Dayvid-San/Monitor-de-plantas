@@ -21,17 +21,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 /**
- * Liga este servidor à API de entrada na internet (gateway/), se GATEWAY_URL estiver definida.
+ * Liga este servidor ao módulo da horta na API do app da família, se FAMILY_APP_URL estiver definida.
  * A conexão sai daqui para fora, então não é preciso abrir portas no roteador; se a internet
  * cair, só o acesso de fora para, e a reconexão é automática.
  */
-public class GatewayAgent {
+public class FamilyAppLink {
     private static final int MAX_BACKOFF_SECONDS = 60;
-    private static final int DEAD_AFTER_SECONDS = 70; // o gateway manda ping a cada 20 s
-    private static final int MAX_WAIT_SECONDS = 10; // menos que o prazo do gateway (15 s)
+    private static final int DEAD_AFTER_SECONDS = 70; // a API manda ping a cada 20 s
+    private static final int MAX_WAIT_SECONDS = 10; // menos que o prazo da API (15 s)
     private static final ObjectMapper JSON = new ObjectMapper();
 
-    /** Mesma lista do Gateway: mesmo que ele seja invadido, só isto é executado aqui. */
+    /** Tudo o que o app pode pedir: mesmo que a API dele seja invadida, só isto é executado aqui. */
     private static final List<Pattern> ALLOWED = List.of(
         Pattern.compile("GET /api/plants"),
         Pattern.compile("PATCH /api/plants/\\d+"),
@@ -40,13 +40,13 @@ public class GatewayAgent {
         Pattern.compile("POST /api/plants/\\d+/water-now"),
         Pattern.compile("GET /photos/[A-Za-z0-9_-]+\\.jpg"));
 
-    private final URI gateway;
+    private final URI endpoint;
     private final String key;
     private final String localBase;
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     // uma thread só: pedidos em ordem e um sendText por vez, como a API do WebSocket exige
     private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor(r -> {
-        Thread t = new Thread(r, "gateway-agent");
+        Thread t = new Thread(r, "family-app-link");
         t.setDaemon(true);
         return t;
     });
@@ -55,14 +55,14 @@ public class GatewayAgent {
     private volatile long lastHeardNanos;
     private volatile boolean stopped;
 
-    public GatewayAgent(String gatewayUrl, String key, int localPort) {
-        URI uri = URI.create(gatewayUrl.replaceFirst("^http", "ws").replaceAll("/+$", "") + "/agent");
+    public FamilyAppLink(String appUrl, String key, int localPort) {
+        URI uri = URI.create(appUrl.replaceFirst("^http", "ws").replaceAll("/+$", "") + "/agent");
         boolean local = "localhost".equals(uri.getHost()) || "127.0.0.1".equals(uri.getHost());
         if (!"wss".equals(uri.getScheme()) && !local) {
-            throw new IllegalArgumentException("GATEWAY_URL precisa ser https:// (a chave passaria sem criptografia)");
+            throw new IllegalArgumentException("FAMILY_APP_URL precisa ser https:// (a chave passaria sem criptografia)");
         }
-        if (key == null || key.isBlank()) throw new IllegalArgumentException("GATEWAY_KEY não definida");
-        this.gateway = uri;
+        if (key == null || key.isBlank()) throw new IllegalArgumentException("FAMILY_APP_KEY não definida");
+        this.endpoint = uri;
         this.key = key;
         this.localBase = "http://localhost:" + localPort;
     }
@@ -87,23 +87,23 @@ public class GatewayAgent {
             socket = client.newWebSocketBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .header("Authorization", "Bearer " + key)
-                .buildAsync(gateway, new Listener())
+                .buildAsync(endpoint, new Listener())
                 .get(15, TimeUnit.SECONDS);
-            System.out.println("[gateway] conectado a " + gateway.getHost());
+            System.out.println("[app-familia] conectado a " + endpoint.getHost());
         } catch (Exception e) {
-            retryLater("sem conexão com " + gateway.getHost());
+            retryLater("sem conexão com " + endpoint.getHost());
         }
     }
 
     private void retryLater(String why) {
         socket = null;
         if (stopped) return;
-        System.err.println("[gateway] " + why + "; nova tentativa em " + backoffSeconds + " s");
+        System.err.println("[app-familia] " + why + "; nova tentativa em " + backoffSeconds + " s");
         worker.schedule(this::connect, backoffSeconds, TimeUnit.SECONDS);
         backoffSeconds = Math.min(backoffSeconds * 2, MAX_BACKOFF_SECONDS);
     }
 
-    // Rede que some sem fechar a conexão: sem os pings do gateway, derruba e reconecta.
+    // Rede que some sem fechar a conexão: sem os pings da API, derruba e reconecta.
     private void dropIfDead() {
         if (socket != null && System.nanoTime() - lastHeardNanos > TimeUnit.SECONDS.toNanos(DEAD_AFTER_SECONDS)) {
             socket.abort();
@@ -129,7 +129,7 @@ public class GatewayAgent {
                 r == null ? "{\"error\":\"Rota não permitida de fora\"}".getBytes(StandardCharsets.UTF_8) : r.body());
             backoffSeconds = 1; // só um pedido atendido prova que a conexão e a chave estão boas
         } catch (Exception e) {
-            System.err.println("[gateway] falha ao atender pedido: " + e);
+            System.err.println("[app-familia] falha ao atender pedido: " + e);
             if (id != null) reply(ws, id, 502, "application/json", "{\"error\":\"Falha no servidor da horta\"}".getBytes(StandardCharsets.UTF_8));
         }
     }
@@ -155,7 +155,7 @@ public class GatewayAgent {
                 .put("body_base64", Base64.getEncoder().encodeToString(body)).toString();
             ws.sendText(frame, true).get(20, TimeUnit.SECONDS);
         } catch (Exception e) {
-            System.err.println("[gateway] resposta não enviada: " + e.getMessage());
+            System.err.println("[app-familia] resposta não enviada: " + e.getMessage());
         }
     }
 
@@ -188,7 +188,7 @@ public class GatewayAgent {
 
         @Override
         public CompletionStage<?> onClose(WebSocket ws, int code, String reason) {
-            closed(ws, code == 4401 ? "chave recusada (confira GATEWAY_KEY)" : "conexão encerrada (" + code + ")");
+            closed(ws, code == 4401 ? "chave recusada (confira FAMILY_APP_KEY)" : "conexão encerrada (" + code + ")");
             return null;
         }
 

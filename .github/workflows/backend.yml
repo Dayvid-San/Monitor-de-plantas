@@ -2,9 +2,9 @@ name: Backend
 
 on:
   push:
-    paths: ['backend/**', 'gateway/**', 'frontend/**', '.github/workflows/backend.yml']
+    paths: ['backend/**', 'frontend/**', '.github/workflows/backend.yml']
   pull_request:
-    paths: ['backend/**', 'gateway/**', 'frontend/**', '.github/workflows/backend.yml']
+    paths: ['backend/**', 'frontend/**', '.github/workflows/backend.yml']
 
 jobs:
   build-and-test:
@@ -18,5 +18,3 @@ jobs:
           cache: maven
       - name: Build e testes
         run: mvn -B -f backend/pom.xml verify
-      - name: Build e testes do gateway
-        run: mvn -B -f gateway/pom.xml verify

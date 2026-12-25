@@ -128,8 +128,8 @@ Para exigir uma senha dos dispositivos:
 1. Defina `DEVICE_API_KEY=uma-senha-longa` no ambiente do backend.
 2. Em cada firmware (`idf.py menuconfig`), preencha **Chave de API** com a mesma senha e grave de novo.
 
-O dashboard continua sem login: use só dentro da sua rede, via VPN (etapa 6) ou pela
-[porta de entrada](acesso-de-fora.md), nunca
+O dashboard continua sem login: use só dentro da sua rede, via VPN (etapa 6) ou pelo
+[app da família](acesso-de-fora.md), nunca
 exposto direto na internet.
 
 ---
