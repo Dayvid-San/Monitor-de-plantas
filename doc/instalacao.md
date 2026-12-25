@@ -100,6 +100,8 @@ instalada tanto no computador que roda o backend quanto no celular — ela cria
 uma rede privada entre os seus aparelhos, sem expor nada publicamente na
 internet.
 
+Para usar a horta dentro do app da família, com o login dele, veja [Acesso de fora](acesso-de-fora.md).
+
 ## 7. Deixando o backend rodando sozinho
 
 Rodar `java -jar ...` num terminal só dura enquanto o terminal estiver aberto.
@@ -107,6 +109,7 @@ Para o backend subir quando o computador liga e reiniciar se cair, use uma desta
 
 - **Linux/Raspberry Pi com systemd:** copie `deploy/plant-monitor.service` e siga as
   instruções no cabeçalho do arquivo (cria um usuário, compila e ativa o serviço).
+  Aproveite para ativar a rede de emergência: veja [Sem energia ou internet](sem-energia-ou-internet.md).
 - **Docker:** na raiz do repositório,
   `docker build -t plant-monitor .` e depois
   `docker run -d --restart unless-stopped -p 3000:3000 -e TZ=America/Sao_Paulo -v plant-data:/app/backend/data plant-monitor`.
@@ -125,7 +128,8 @@ Para exigir uma senha dos dispositivos:
 1. Defina `DEVICE_API_KEY=uma-senha-longa` no ambiente do backend.
 2. Em cada firmware (`idf.py menuconfig`), preencha **Chave de API** com a mesma senha e grave de novo.
 
-O dashboard continua sem login: use só dentro da sua rede ou via VPN (etapa 6), nunca
+O dashboard continua sem login: use só dentro da sua rede, via VPN (etapa 6) ou pela
+[porta de entrada](acesso-de-fora.md), nunca
 exposto direto na internet.
 
 ---

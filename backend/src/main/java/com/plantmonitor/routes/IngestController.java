@@ -22,6 +22,7 @@ public class IngestController {
 
     public static void register(Javalin app) {
         app.post("/api/ingest/sensors", IngestController::handleSensors);
+        app.post("/api/ingest/history", IngestController::handleHistory);
         app.post("/api/ingest/photo", IngestController::handlePhoto);
     }
 
@@ -96,6 +97,36 @@ public class IngestController {
 
     // O dispositivo só esvazia a fila de regas depois de um 201, então a mesma rega pode
     // chegar duas vezes (resposta perdida); o uid garante que ela seja gravada uma vez só.
+    /** Leituras que o ESP32 guardou enquanto não alcançava este servidor. */
+    @SuppressWarnings("unchecked")
+    private static void handleHistory(Context ctx) {
+        Map<String, Object> body = ctx.bodyAsClass(Map.class);
+        if (!(body.get("device_id") instanceof String deviceId) || !(body.get("samples") instanceof List)) {
+            ctx.status(400).json(Map.of("error", "device_id e samples[] são obrigatórios"));
+            return;
+        }
+        for (Map<String, Object> sample : (List<Map<String, Object>>) body.get("samples")) {
+            Integer age = JsonUtil.asInt(sample.get("age_s"));
+            if (age == null || age < 0 || !(sample.get("plants") instanceof List)) continue;
+            String ago = "-" + age + " seconds";
+            for (Map<String, Object> p : (List<Map<String, Object>>) sample.get("plants")) {
+                Map<String, Object> plant = Database.queryOne(
+                    "SELECT * FROM plants WHERE device_id = ? AND channel = ?", deviceId, JsonUtil.asInt(p.get("channel")));
+                if (plant == null) continue;
+                Double moisture = CommandsController.has(plant, "has_soil_sensor") ? JsonUtil.asDouble(p.get("moisture_pct")) : null;
+                Double light = CommandsController.has(plant, "has_light_sensor") ? JsonUtil.asDouble(p.get("light_pct")) : null;
+                if (moisture == null && light == null) continue;
+                // reenvio de um lote que já tinha chegado: as amostras são de 10 em 10 min
+                Database.update(
+                    "INSERT INTO readings (plant_id, moisture_pct, light_pct, ts) SELECT ?, ?, ?, datetime('now', ?) " +
+                    "WHERE NOT EXISTS (SELECT 1 FROM readings WHERE plant_id = ? " +
+                    "AND ts BETWEEN datetime('now', ?, '-120 seconds') AND datetime('now', ?, '+120 seconds'))",
+                    plant.get("id"), moisture, light, ago, plant.get("id"), ago, ago);
+            }
+        }
+        ctx.status(201).json(Map.of("ok", true));
+    }
+
     private static void saveWatering(String deviceId, Map<String, Object> w) {
         Integer channel = JsonUtil.asInt(w.get("channel"));
         if (channel == null || !(w.get("uid") instanceof String uid)) return;

@@ -17,6 +17,8 @@
 #include "pump.h"
 #include "lamp.h"
 #include "backend_client.h"
+#include "history.h"
+#include "local_panel.h"
 
 static const char *TAG = "plant_node";
 
@@ -41,6 +43,15 @@ static const char *TAG = "plant_node";
 #define LAMP_SETTLE_MS 1000       // tempo para o relé e o LDR estabilizarem
 
 #define MAX_PENDING_COMMANDS 16
+
+// Sem falar com o backend por esse tempo (Wi-Fi fora ou computador desligado), abre a rede e o painel próprios.
+#define EMERGENCY_AFTER_SEC 180
+#define EMERGENCY_WIFI_RETRY_SEC 30
+#define EMERGENCY_WIFI_RETRY_BUSY_SEC 120 // com um celular ligado aqui: cada tentativa interrompe a rede dele
+#define HISTORY_BATCH 24
+#define NVS_NAMESPACE "plant_node"
+#define NVS_CONFIG_KEY "config"
+_Static_assert(PLANT_CHANNEL_COUNT <= HISTORY_MAX_PLANTS, "aumente HISTORY_MAX_PLANTS");
 
 // Rega programada: se o ESP32 estava desligado ou ocupado na hora marcada, ainda rega até este
 // atraso; depois disso pula para o próximo horário.
@@ -77,6 +88,16 @@ static size_t s_watering_count;
 static int s_clock_base_min = -1;
 static int64_t s_clock_base_us;
 
+static int64_t s_backend_seen_us;  // último contato com o backend
+static bool s_backend_ok;
+static bool s_emergency;           // rede e painel próprios no ar
+static int64_t s_next_wifi_retry_us;
+static int64_t s_next_history_us;
+static remote_plant_config_t s_saved[PLANT_CHANNEL_COUNT]; // cópia do que está na flash
+// Lâmpada comandada pelo painel de emergência: modo para onde "automático" volta.
+static bool s_lamp_local[PLANT_CHANNEL_COUNT];
+static lamp_mode_t s_lamp_saved_mode[PLANT_CHANNEL_COUNT];
+
 static void init_effective_config(void)
 {
     for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
@@ -85,6 +106,8 @@ static void init_effective_config(void)
         s_effective[i].moisture_max = PLANT_CHANNELS[i].moisture_max_pct;
         s_effective[i].has_soil_sensor = true; // canais NO_SENSOR já leem -1
         s_effective[i].has_light_sensor = true;
+        s_effective[i].has_pump = true; // sem relé (GPIO_NUM_NC) nada é acionado
+        s_effective[i].has_lamp = true;
         s_effective[i].water_mode = WATER_MOISTURE;
         s_effective[i].lamp_mode = LAMP_OFF; // só o dashboard liga, e a hora também vem de lá
         s_effective[i].soil_raw_dry = PLANT_CHANNELS[i].soil_raw_dry;
@@ -98,14 +121,61 @@ static void init_effective_config(void)
     }
 }
 
+// Os ajustes ficam na flash para valerem depois de um apagão, antes de o backend voltar.
+static void save_config(void)
+{
+    if (memcmp(s_saved, s_effective, sizeof(s_saved)) == 0) return; // poupa a flash
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(nvs, NVS_CONFIG_KEY, s_effective, sizeof(s_effective));
+        if (err == ESP_OK) err = nvs_commit(nvs);
+        nvs_close(nvs);
+    }
+    if (err == ESP_OK) memcpy(s_saved, s_effective, sizeof(s_saved));
+    else ESP_LOGW(TAG, "Não gravou os ajustes: %s", esp_err_to_name(err));
+}
+
+static void load_config(void)
+{
+    nvs_handle_t nvs;
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return; // nunca gravou
+    size_t size = sizeof(s_saved);
+    esp_err_t err = nvs_get_blob(nvs, NVS_CONFIG_KEY, s_saved, &size);
+    nvs_close(nvs);
+    if (err != ESP_OK || size != sizeof(s_saved)) { // outra versão do firmware ou outro número de vasos
+        memset(s_saved, 0, sizeof(s_saved));
+        return;
+    }
+    for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
+        if (s_saved[i].channel != PLANT_CHANNELS[i].channel) continue;
+        memcpy(&s_effective[i], &s_saved[i], sizeof(s_saved[i]));
+        // sem saber há quanto tempo estava acesa na mão, volta ao modo anterior
+        if (s_effective[i].lamp_mode == LAMP_ON) s_effective[i].lamp_mode = s_effective[i].lamp_return_mode;
+    }
+}
+
+static void backend_answered(bool ok)
+{
+    s_backend_ok = ok;
+    if (ok) s_backend_seen_us = esp_timer_get_time();
+}
+
 static void refresh_effective_config(void)
 {
-    remote_plant_config_t remote[PLANT_CHANNEL_COUNT];
+    if (!wifi_is_connected()) {
+        backend_answered(false);
+        return;
+    }
+    static remote_plant_config_t remote[PLANT_CHANNEL_COUNT];
+    memset(remote, 0, sizeof(remote)); // sem lixo entre os campos: save_config compara os bytes
     size_t count = 0;
     int now_min = -1;
     if (backend_fetch_config(CONFIG_PLANT_DEVICE_ID, remote, PLANT_CHANNEL_COUNT, &count, &now_min) != ESP_OK) {
+        backend_answered(false);
         return; // mantém os valores atuais (locais ou do último fetch bem-sucedido)
     }
+    backend_answered(true);
     if (now_min >= 0) {
         s_clock_base_min = now_min;
         s_clock_base_us = esp_timer_get_time();
@@ -122,11 +192,13 @@ static void refresh_effective_config(void)
                     remote[r].light_raw_dark = 0;
                     remote[r].light_raw_bright = 4095;
                 }
-                s_effective[i] = remote[r];
+                memcpy(&s_effective[i], &remote[r], sizeof(remote[r]));
+                s_lamp_local[i] = false; // volta a valer o que está no dashboard
                 break;
             }
         }
     }
+    save_config();
 }
 
 static int find_channel_index(int channel)
@@ -296,12 +368,22 @@ static void run_pump_cycle(size_t idx, watering_reason_t reason, int max_seconds
     });
 }
 
+// Rega manual = o usuário está de olho (ex.: reabasteceu o reservatório): reabilita a rega automática.
+static void water_manually(size_t idx)
+{
+    s_failed_cycles[idx] = 0;
+    s_lockout[idx] = false;
+    run_pump_cycle(idx, WATERING_MANUAL, PLANT_CHANNELS[idx].pump_max_seconds);
+}
+
 static void handle_pending_commands(void)
 {
     // o backend entrega cada comando uma vez só: o que não couber aqui se perde
     pending_command_t commands[MAX_PENDING_COMMANDS];
     bool refresh = false;
     size_t count = 0;
+    // backend fora: só o ciclo de leitura tenta de novo, para o laço não ficar preso em timeouts
+    if (!s_backend_ok || !wifi_is_connected()) return;
     if (backend_fetch_commands(CONFIG_PLANT_DEVICE_ID, commands, MAX_PENDING_COMMANDS, &count) != ESP_OK) {
         return;
     }
@@ -309,12 +391,7 @@ static void handle_pending_commands(void)
         if (commands[i].refresh_config) refresh = true;
         if (!commands[i].water_now) continue;
         int idx = find_channel_index(commands[i].channel);
-        if (idx >= 0) {
-            // Rega manual = o usuário está de olho (ex.: reabasteceu o reservatório): reabilita a rega automática.
-            s_failed_cycles[idx] = 0;
-            s_lockout[idx] = false;
-            run_pump_cycle((size_t)idx, WATERING_MANUAL, PLANT_CHANNELS[idx].pump_max_seconds);
-        }
+        if (idx >= 0) water_manually((size_t)idx);
     }
     if (refresh) {
         refresh_effective_config();
@@ -327,7 +404,7 @@ static void handle_pending_commands(void)
 static void load_last_slots(void)
 {
     nvs_handle_t nvs;
-    if (nvs_open("plant_node", NVS_READONLY, &nvs) != ESP_OK) return; // nunca gravou
+    if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return; // nunca gravou
     for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
         char key[16];
         snprintf(key, sizeof(key), "slot%d", PLANT_CHANNELS[i].channel);
@@ -340,7 +417,7 @@ static void save_last_slot(size_t idx, int slot)
 {
     s_last_slot[idx] = slot;
     nvs_handle_t nvs;
-    esp_err_t err = nvs_open("plant_node", NVS_READWRITE, &nvs);
+    esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
     if (err == ESP_OK) {
         char key[16];
         snprintf(key, sizeof(key), "slot%d", PLANT_CHANNELS[idx].channel);
@@ -388,6 +465,42 @@ static void water_on_schedule(size_t idx, int soil_pct)
     run_pump_cycle(idx, WATERING_SCHEDULE, s_effective[idx].water_seconds);
 }
 
+// Depois de um apagão o ESP32 pode ligar sem saber a hora. Até alguém informar (backend ou celular),
+// um vaso programado que tenha sensor é regado pela umidade mínima, para não ficar sem água.
+static water_mode_t current_water_mode(size_t idx)
+{
+    if (s_effective[idx].water_mode == WATER_SCHEDULE && local_minutes() < 0 && s_effective[idx].has_soil_sensor) {
+        return WATER_MOISTURE;
+    }
+    return s_effective[idx].water_mode;
+}
+
+static void keep_history(const plant_reading_t *readings, bool reported)
+{
+    int64_t now_us = esp_timer_get_time();
+    if (now_us < s_next_history_us) return;
+    s_next_history_us = now_us + HISTORY_INTERVAL_SEC * 1000000LL;
+    history_sample_t sample = { .taken_s = (uint32_t)(now_us / 1000000), .reported = reported };
+    for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
+        sample.soil_pct[i] = isnan(readings[i].moisture_pct) ? -1 : (int8_t)readings[i].moisture_pct;
+        sample.light_pct[i] = (int8_t)readings[i].light_pct;
+    }
+    history_add(&sample);
+}
+
+// Um lote por ciclo de leitura, da leitura mais antiga para a mais nova.
+static void send_missed_history(void)
+{
+    static history_sample_t batch[HISTORY_BATCH];
+    size_t count = history_unreported(batch, HISTORY_BATCH);
+    if (count == 0) return;
+    int channels[PLANT_CHANNEL_COUNT];
+    for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) channels[i] = PLANT_CHANNELS[i].channel;
+    if (backend_send_history(CONFIG_PLANT_DEVICE_ID, channels, PLANT_CHANNEL_COUNT, batch, count) == ESP_OK) {
+        history_mark_reported(batch[count - 1].taken_s);
+    }
+}
+
 static void read_and_report(void)
 {
     dht22_reading_t dht = { .temperature_c = NAN, .humidity_pct = NAN };
@@ -403,19 +516,20 @@ static void read_and_report(void)
         int soil_raw = read_soil_raw(i);
         int soil_pct = soil_pct_from_raw(i, soil_raw);
         int64_t watered_before = s_last_water_us[i];
+        water_mode_t water_mode = current_water_mode(i);
 
         bool cooldown_elapsed =
             (esp_timer_get_time() - s_last_water_us[i]) >= ((int64_t)PUMP_COOLDOWN_SEC * 1000000LL);
 
-        if (soil_pct >= s_effective[i].moisture_min || s_effective[i].water_mode != WATER_MOISTURE) {
+        if (soil_pct >= s_effective[i].moisture_min || water_mode != WATER_MOISTURE) {
             // Voltou ao normal (a rega funcionou ou alguém regou) ou não rega mais por umidade: zera as falhas.
             s_failed_cycles[i] = 0;
             s_lockout[i] = false;
         }
 
-        if (s_effective[i].water_mode == WATER_SCHEDULE) {
+        if (water_mode == WATER_SCHEDULE) {
             water_on_schedule(i, soil_pct);
-        } else if (s_effective[i].water_mode == WATER_MOISTURE && cfg->pump_gpio != GPIO_NUM_NC && soil_pct >= 0 && soil_pct < s_effective[i].moisture_min &&
+        } else if (water_mode == WATER_MOISTURE && cfg->pump_gpio != GPIO_NUM_NC && soil_pct >= 0 && soil_pct < s_effective[i].moisture_min &&
             cooldown_elapsed) {
             if (s_failed_cycles[i] >= PUMP_MAX_FAILED_CYCLES) {
                 if (!s_lockout[i]) {
@@ -447,15 +561,108 @@ static void read_and_report(void)
         readings[i].water_lockout = s_lockout[i];
     }
 
-    esp_err_t err = backend_send_readings(
-        CONFIG_PLANT_DEVICE_ID, dht.temperature_c, dht.humidity_pct,
-        readings, PLANT_CHANNEL_COUNT, s_boot_id, s_waterings, s_watering_count);
+    esp_err_t err = ESP_FAIL;
+    if (s_backend_ok) { // a busca da config, logo antes, já disse se ele responde
+        err = backend_send_readings(
+            CONFIG_PLANT_DEVICE_ID, dht.temperature_c, dht.humidity_pct,
+            readings, PLANT_CHANNEL_COUNT, s_boot_id, s_waterings, s_watering_count);
+    }
+    keep_history(readings, err == ESP_OK);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Não foi possível enviar leituras ao backend agora (%d rega(s) na fila)", (int)s_watering_count);
         return; // as regas ficam na fila para o próximo envio
     }
     s_watering_count = 0;
     for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) s_watered_since_last_report[i] = false;
+    esp_task_wdt_reset();
+    send_missed_history();
+}
+
+static void publish_panel(void)
+{
+    panel_plant_t plants[PLANT_CHANNEL_COUNT];
+    for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
+        const remote_plant_config_t *need = &s_effective[i];
+        plants[i] = (panel_plant_t){
+            .channel = PLANT_CHANNELS[i].channel,
+            .moisture_pct = read_soil_pct(i),
+            .moisture_min = need->moisture_min,
+            .light_pct = light_pct_from_raw(i, read_light_raw(i)),
+            .has_pump = need->has_pump && PLANT_CHANNELS[i].pump_gpio != GPIO_NUM_NC,
+            .has_lamp = need->has_lamp && PLANT_CHANNELS[i].lamp_gpio != GPIO_NUM_NC,
+            .lamp_on = s_lamp_on[i],
+            .lamp_by_hand = s_lamp_local[i],
+            .water_lockout = s_lockout[i],
+        };
+        memcpy(plants[i].name, need->name, sizeof(plants[i].name));
+    }
+    local_panel_publish(plants, PLANT_CHANNEL_COUNT, local_minutes() >= 0);
+}
+
+static void set_lamp_from_panel(size_t idx, panel_lamp_t request)
+{
+    remote_plant_config_t *need = &s_effective[idx];
+    if (!s_lamp_local[idx]) {
+        s_lamp_saved_mode[idx] = need->lamp_mode == LAMP_ON ? need->lamp_return_mode : need->lamp_mode;
+        s_lamp_local[idx] = true;
+    }
+    if (request == PANEL_LAMP_ON) {
+        need->lamp_mode = LAMP_ON;
+        need->lamp_return_mode = s_lamp_saved_mode[idx];
+        s_lamp_manual[idx] = false; // recomeça a contar o limite
+    } else if (request == PANEL_LAMP_OFF) {
+        need->lamp_mode = LAMP_OFF;
+    } else {
+        need->lamp_mode = s_lamp_saved_mode[idx];
+        s_lamp_local[idx] = false;
+    }
+    update_lamp(idx);
+}
+
+// Abre a rede e o painel próprios quando o backend some, fecha quando ele volta e atende os botões.
+static void run_emergency_panel(void)
+{
+    if (strlen(CONFIG_PLANT_AP_PASSWORD) < 8) return; // desligado
+    int64_t now_us = esp_timer_get_time();
+
+    if (s_emergency && s_backend_ok) {
+        ESP_LOGI(TAG, "Backend de volta; fechando a rede de emergência");
+        local_panel_stop();
+        wifi_ap_stop();
+        s_emergency = false;
+    }
+    if (!s_emergency) {
+        if (s_backend_ok || now_us - s_backend_seen_us < EMERGENCY_AFTER_SEC * 1000000LL) return;
+        if (wifi_ap_start(CONFIG_PLANT_AP_PASSWORD) != ESP_OK || local_panel_start() != ESP_OK) {
+            wifi_ap_stop();
+            s_backend_seen_us = now_us; // tenta de novo daqui a pouco
+            return;
+        }
+        s_emergency = true;
+        s_next_wifi_retry_us = now_us + EMERGENCY_WIFI_RETRY_SEC * 1000000LL;
+    }
+
+    if (now_us >= s_next_wifi_retry_us) {
+        wifi_ap_retry_station();
+        int wait_s = wifi_ap_has_clients() ? EMERGENCY_WIFI_RETRY_BUSY_SEC : EMERGENCY_WIFI_RETRY_SEC;
+        s_next_wifi_retry_us = now_us + wait_s * 1000000LL;
+    }
+
+    int clock_min = local_panel_take_clock();
+    if (clock_min >= 0 && s_clock_base_min < 0) {
+        ESP_LOGI(TAG, "Hora acertada pelo celular");
+        s_clock_base_min = clock_min;
+        s_clock_base_us = now_us;
+    }
+    for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
+        panel_request_t request = local_panel_take_request(i);
+        if (request.lamp != PANEL_LAMP_NONE) set_lamp_from_panel(i, request.lamp);
+        if (request.water) {
+            water_manually(i);
+            local_panel_watering_done(i);
+        }
+    }
+    publish_panel();
 }
 
 void app_main(void)
@@ -469,6 +676,8 @@ void app_main(void)
         ESP_LOGW(TAG, "Iniciando sem Wi-Fi; regra de rega local continua ativa");
     }
     load_last_slots(); // depois do Wi-Fi, que inicializa a NVS
+    load_config();
+    history_init();
     ESP_ERROR_CHECK(soil_sensor_init());
     ESP_ERROR_CHECK(pump_init_all());
     ESP_ERROR_CHECK(lamp_init_all());
@@ -501,6 +710,9 @@ void app_main(void)
             read_and_report();
             next_read_s = now_s + CONFIG_PLANT_READ_INTERVAL_SEC;
         }
+
+        esp_task_wdt_reset();
+        run_emergency_panel();
 
         vTaskDelay(pdMS_TO_TICKS(1000));
     }

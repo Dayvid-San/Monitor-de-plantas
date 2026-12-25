@@ -44,6 +44,9 @@ public class CommandsController {
 
     private static void commands(Context ctx) {
         String deviceId = ctx.pathParam("deviceId");
+        // ESP32 sem contato: regar horas depois do toque no botão seria uma surpresa
+        Database.update("UPDATE commands SET consumed = 1 WHERE device_id = ? AND consumed = 0 AND action = 'water_now' " +
+            "AND created_at < datetime('now', ?)", deviceId, "-" + WATER_NOW_EXPIRES_MINUTES + " minutes");
         List<Map<String, Object>> pending = Database.queryAll(
             "SELECT id, channel, action FROM commands WHERE device_id = ? AND consumed = 0 ORDER BY id ASC", deviceId);
 
@@ -59,6 +62,8 @@ public class CommandsController {
         }
         ctx.json(response);
     }
+
+    static final int WATER_NOW_EXPIRES_MINUTES = 5;
 
     /** Horas que a lâmpada fica acesa na mão antes de voltar ao modo anterior (planta também precisa de escuro). */
     static final int MANUAL_LAMP_HOURS = 12; // igual a LAMP_MANUAL_MAX_SEC no firmware
@@ -105,7 +110,7 @@ public class CommandsController {
         String deviceId = ctx.pathParam("deviceId");
         expireManualLamps();
         List<Map<String, Object>> rows = Database.queryAll(
-            "SELECT channel, moisture_min, moisture_max, has_soil_sensor, has_light_sensor, has_pump, has_lamp, " +
+            "SELECT channel, name, moisture_min, moisture_max, has_soil_sensor, has_light_sensor, has_pump, has_lamp, " +
             "water_mode, water_time_min, water_time2_min, water_every_days, water_seconds, water_since, water_start_day, " +
             "light_min, light_start_min, light_end_min, lamp_mode, lamp_return_mode, " +
             "soil_raw_dry, soil_raw_wet, light_raw_dark, light_raw_bright FROM plants WHERE device_id = ? ORDER BY channel",
@@ -131,8 +136,8 @@ public class CommandsController {
             item.put("lamp_return_mode", lamp ? lampReturnMode(row) : "off");
             item.put("has_soil_sensor", has(row, "has_soil_sensor"));
             item.put("has_light_sensor", has(row, "has_light_sensor"));
-            item.remove("has_pump");
-            item.remove("has_lamp");
+            item.put("has_pump", has(row, "has_pump"));
+            item.put("has_lamp", lamp);
             item.put("now_local_min", now);
             response.add(item);
         }

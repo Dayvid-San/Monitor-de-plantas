@@ -28,5 +28,7 @@ Quando algo não sair como esperado:
 | [Lista de compras](lista-de-compras.md) | Saber exatamente o que comprar e onde ligar cada fio |
 | [Instalação](instalacao.md) | Colocar tudo para funcionar, do zero |
 | [Usando o dashboard](usando-o-dashboard.md) | Referência do dia a dia depois de instalado |
+| [Sem energia ou internet](sem-energia-ou-internet.md) | Saber o que continua funcionando num apagão e preparar as redes de emergência |
+| [Acesso de fora](acesso-de-fora.md) | Ligar a horta ao app da família pela internet |
 | [Solução de problemas](solucao-de-problemas.md) | Diagnosticar quando algo não funciona |
 | [Perguntas frequentes](perguntas-frequentes.md) | Dúvidas gerais |

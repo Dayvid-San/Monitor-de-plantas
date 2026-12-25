@@ -9,12 +9,14 @@ ESP-IDF v5.x, C puro (sem Arduino/C++). Componentes usados: `esp_wifi`, `esp_net
 ## Mapa de arquivos
 
 - `main.c` — `app_main()`: conecta Wi-Fi, inicializa ADC e bombas, entra num loop com dois timers independentes controlados por `esp_timer_get_time()`.
-- `wifi_connect.c/.h` — conexão Wi-Fi station padrão (event group, retry até `MAX_RETRY`). Genérico, recebe SSID/senha por parâmetro.
+- `wifi_connect.c/.h` — conexão Wi-Fi station (event group, reconexão sem limite) e o AP de emergência. Genérico, recebe SSID/senha por parâmetro.
 - `soil_sensor.c/.h` — wrapper sobre `adc_oneshot`: um único `adc_oneshot_unit_handle_t` (ADC_UNIT_1) compartilhado, canais configurados sob demanda e cacheados (`s_channel_configured[]`). `sensor_read_raw()` devolve a média de 8 amostras e `sensor_raw_to_pct()` converte usando a calibração do canal (do dashboard ou, na falta, de `plant_config.h`).
 - `dht22.c/.h` — driver bit-bang do DHT22 (sem componente externo). Usa `esp_timer_get_time()` para medir largura de pulso com timeout, e `portDISABLE_INTERRUPTS()`/`portENABLE_INTERRUPTS()` durante a janela crítica de leitura dos 40 bits. Retorna `ESP_ERR_TIMEOUT` ou `ESP_ERR_INVALID_CRC` em falha — o chamador trata isso como leitura ausente (`NAN`), não aborta o ciclo.
 - `pump.c/.h` — configura os GPIOs de relé como saída e liga/desliga respeitando `PUMP_ACTIVE_LEVEL`.
 - `lamp.c/.h` — o mesmo para o relé da lâmpada (`LAMP_ACTIVE_LEVEL`); `lamp_gpio = GPIO_NUM_NC` significa sem lâmpada.
 - `backend_client.c/.h` — monta/envia JSON (cJSON) para `POST /api/ingest/sensors`, e faz `GET` + parse de `/commands` e `/config`. Usa um buffer estático (`s_response_buf`, 4KB) preenchido via `HTTP_EVENT_ON_DATA` no event handler — não é reentrante/thread-safe, assume uso de uma única task.
+- `history.c/.h` — últimas 48 h na RAM (uma amostra a cada 10 min), com mutex. As não enviadas vão em lotes de 24 por ciclo para `/api/ingest/history`.
+- `local_panel.c/.h` + `panel.html` — painel de emergência (`esp_http_server`): `/`, `/status`, `/history?channel=N`, `POST /action`. Roda em outra task e só anota pedidos; `run_emergency_panel()` em `main.c` abre, atende e fecha.
 - `plant_config.example.h` — **copiar para `plant_config.h`** (gitignored) antes de compilar. Define `PLANT_CHANNELS[]` (um item por planta: canais ADC de umidade e luz, GPIOs da bomba e da lâmpada, limiares padrão, tempo máximo de bomba, calibração inicial), `PUMP_ACTIVE_LEVEL`, `LAMP_ACTIVE_LEVEL`, `DHT22_GPIO` e `PUMP_COOLDOWN_SEC`.
 - `Kconfig.projbuild` — menu "Plant Node Configuration": SSID/senha Wi-Fi, `PLANT_DEVICE_ID`, host/porta do backend, intervalos de leitura e de poll de comandos.
 
@@ -48,6 +50,9 @@ Na rega programada, `due_slot()` acha o horário valendo agora (até `SCHEDULE_G
 - `wifi_connect_start()` espera até ~30 s e devolve `ESP_ERR_TIMEOUT` sem abortar; `app_main` só loga e segue (a rega local não depende de rede). A reconexão em segundo plano não tem limite de tentativas.
 - Watchdog de tarefa (`esp_task_wdt`, 30 s em `sdkconfig.defaults`) cobre o laço principal; `run_pump_cycle()` e o laço chamam `esp_task_wdt_reset()`. `sdkconfig` antigo não herda o default novo — apague-o.
 - Trava de reservatório vazio: `s_failed_cycles[]` conta regas automáticas seguidas sem a umidade voltar a `moisture_min`; ao chegar em `PUMP_MAX_FAILED_CYCLES` (3, sobrescrevível em `plant_config.h`) a rega automática do canal pausa. Zera quando a umidade volta ao normal ou chega `water_now`.
+- Ajustes na NVS (`save_config()`/`load_config()`): valem depois de um apagão até o backend responder.
+- Rede de emergência: 3 min sem backend → `wifi_ap_start()` (APSTA) + painel. Com o AP no ar a reconexão automática para e `wifi_ap_retry_station()` tenta a cada 30 s (120 s com celular ligado), porque a varredura troca de canal.
+- Com o backend fora, só o ciclo de leitura tenta falar com ele: evita empilhar timeouts de 5 s no laço.
 - Chave de API: Kconfig `PLANT_API_KEY` vira o header `X-API-Key` nas três chamadas de `backend_client.c` (vazia = sem header).
 
 ## Contrato com o backend

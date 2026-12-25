@@ -12,7 +12,7 @@
 
 static const char *TAG = "backend_client";
 
-#define RESPONSE_BUF_SIZE 4096 // /config usa ~600 bytes por planta
+#define RESPONSE_BUF_SIZE 8192 // /config usa ~700 bytes por planta
 static char s_response_buf[RESPONSE_BUF_SIZE];
 static int s_response_len;
 
@@ -51,6 +51,18 @@ static int get_int(const cJSON *obj, const char *name)
     return cJSON_IsNumber(item) ? item->valueint : -1;
 }
 
+// Copia sem cortar um caractere acentuado (UTF-8) no meio.
+static void copy_name(char *out, size_t out_size, const cJSON *item)
+{
+    size_t len = cJSON_IsString(item) ? strlen(item->valuestring) : 0;
+    if (len >= out_size) {
+        len = out_size - 1;
+        while (len > 0 && (item->valuestring[len] & 0xC0) == 0x80) len--;
+    }
+    memset(out, 0, out_size);
+    if (len > 0) memcpy(out, item->valuestring, len);
+}
+
 static lamp_mode_t get_lamp_mode(const cJSON *obj, const char *name)
 {
     const cJSON *item = cJSON_GetObjectItem(obj, name);
@@ -75,6 +87,42 @@ static water_mode_t get_water_mode(const cJSON *obj)
 static void build_url(char *out, size_t out_size, const char *path)
 {
     snprintf(out, out_size, "http://%s:%d%s", CONFIG_PLANT_BACKEND_HOST, CONFIG_PLANT_BACKEND_PORT, path);
+}
+
+// Envia e libera root.
+static esp_err_t post_json(const char *path, cJSON *root)
+{
+    char *json_str = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!json_str) return ESP_ERR_NO_MEM;
+
+    char url[128];
+    build_url(url, sizeof(url), path);
+
+    esp_http_client_config_t config = {
+        .url = url,
+        .method = HTTP_METHOD_POST,
+        .timeout_ms = 5000,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    add_api_key(client);
+    esp_http_client_set_header(client, "Content-Type", "application/json");
+    esp_http_client_set_post_field(client, json_str, strlen(json_str));
+
+    esp_err_t err = esp_http_client_perform(client);
+    if (err == ESP_OK) {
+        int status = esp_http_client_get_status_code(client);
+        if (status >= 300) {
+            ESP_LOGW(TAG, "Backend respondeu status %d em %s", status, path);
+            err = ESP_FAIL;
+        }
+    } else {
+        ESP_LOGW(TAG, "Falha ao enviar %s: %s", path, esp_err_to_name(err));
+    }
+
+    esp_http_client_cleanup(client);
+    free(json_str);
+    return err;
 }
 
 esp_err_t backend_send_readings(const char *device_id, float temp_c, float humidity_pct,
@@ -122,37 +170,30 @@ esp_err_t backend_send_readings(const char *device_id, float temp_c, float humid
         cJSON_AddItemToArray(water, o);
     }
 
-    char *json_str = cJSON_PrintUnformatted(root);
-    cJSON_Delete(root);
-    if (!json_str) return ESP_ERR_NO_MEM;
+    return post_json("/api/ingest/sensors", root);
+}
 
-    char url[128];
-    build_url(url, sizeof(url), "/api/ingest/sensors");
-
-    esp_http_client_config_t config = {
-        .url = url,
-        .method = HTTP_METHOD_POST,
-        .timeout_ms = 5000,
-    };
-    esp_http_client_handle_t client = esp_http_client_init(&config);
-    add_api_key(client);
-    esp_http_client_set_header(client, "Content-Type", "application/json");
-    esp_http_client_set_post_field(client, json_str, strlen(json_str));
-
-    esp_err_t err = esp_http_client_perform(client);
-    if (err == ESP_OK) {
-        int status = esp_http_client_get_status_code(client);
-        if (status >= 300) {
-            ESP_LOGW(TAG, "Backend respondeu status %d ao enviar leituras", status);
-            err = ESP_FAIL;
+esp_err_t backend_send_history(const char *device_id, const int *channels, size_t channel_count,
+                               const history_sample_t *samples, size_t count)
+{
+    uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000);
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "device_id", device_id);
+    cJSON *list = cJSON_AddArrayToObject(root, "samples");
+    for (size_t i = 0; i < count; i++) {
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddNumberToObject(o, "age_s", now_s - samples[i].taken_s);
+        cJSON *plants = cJSON_AddArrayToObject(o, "plants");
+        for (size_t c = 0; c < channel_count; c++) {
+            cJSON *p = cJSON_CreateObject();
+            cJSON_AddNumberToObject(p, "channel", channels[c]);
+            add_int_or_null(p, "moisture_pct", samples[i].soil_pct[c]);
+            add_int_or_null(p, "light_pct", samples[i].light_pct[c]);
+            cJSON_AddItemToArray(plants, p);
         }
-    } else {
-        ESP_LOGW(TAG, "Falha ao enviar leituras: %s", esp_err_to_name(err));
+        cJSON_AddItemToArray(list, o);
     }
-
-    esp_http_client_cleanup(client);
-    free(json_str);
-    return err;
+    return post_json("/api/ingest/history", root);
 }
 
 esp_err_t backend_fetch_commands(const char *device_id, pending_command_t *out_commands,
@@ -256,10 +297,13 @@ esp_err_t backend_fetch_config(const char *device_id, remote_plant_config_t *out
         if (!cJSON_IsNumber(channel) || !cJSON_IsNumber(min) || !cJSON_IsNumber(max)) continue;
 
         out_configs[*out_count].channel = channel->valueint;
+        copy_name(out_configs[*out_count].name, sizeof(out_configs[0].name), cJSON_GetObjectItem(item, "name"));
         out_configs[*out_count].moisture_min = min->valueint;
         out_configs[*out_count].moisture_max = max->valueint;
         out_configs[*out_count].has_soil_sensor = !cJSON_IsFalse(cJSON_GetObjectItem(item, "has_soil_sensor"));
         out_configs[*out_count].has_light_sensor = !cJSON_IsFalse(cJSON_GetObjectItem(item, "has_light_sensor"));
+        out_configs[*out_count].has_pump = !cJSON_IsFalse(cJSON_GetObjectItem(item, "has_pump"));
+        out_configs[*out_count].has_lamp = !cJSON_IsFalse(cJSON_GetObjectItem(item, "has_lamp"));
         out_configs[*out_count].water_mode = get_water_mode(item);
         out_configs[*out_count].water_time_min = get_int(item, "water_time_min");
         out_configs[*out_count].water_time2_min = get_int(item, "water_time2_min");

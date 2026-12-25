@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Horta</title>
+<style>
+:root{color-scheme:light dark}
+body{font:17px/1.4 system-ui,sans-serif;max-width:32rem;margin:0 auto;padding:1rem;background:#f3f6f1;color:#1d2b20}
+h1{font-size:1.3rem;margin:0}
+h2{font-size:1.1rem;margin:0}
+.note{color:#56645a;margin:.2rem 0 1rem}
+section{background:#fff;border-radius:12px;padding:1rem;margin-bottom:1rem}
+.now{font-size:2rem;font-weight:700}
+.dry,.warn{color:#a8480f}
+svg{width:100%;height:60px;display:block;margin:.5rem 0 0}
+button{font:inherit;min-height:44px;padding:0 1rem;margin:.6rem .4rem 0 0;border:0;border-radius:8px;background:#2c6e49;color:#fff}
+button.alt{background:#dfe8e1;color:#1d2b20}
+button:disabled{opacity:.6}
+@media(prefers-color-scheme:dark){body{background:#131a15;color:#e6eee8}section{background:#1f2922}.note{color:#a3b3a8}.dry,.warn{color:#f0a067}button.alt{background:#34423a;color:#e6eee8}}
+</style>
+<h1>Horta</h1>
+<p class="note" id="note">Ligando ao aparelho da horta…</p>
+<main></main>
+<script>
+const main = document.querySelector('main'), note = document.getElementById('note');
+const histories = {};
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+async function send(body) {
+  try {
+    await fetch('/action', { method: 'POST', body });
+  } catch { /* o próximo refresh mostra que caiu */ }
+  setTimeout(refresh, 1200);
+}
+function button(label, plant, action, alt) {
+  const b = el('button', label, alt ? 'alt' : '');
+  b.onclick = () => { b.disabled = true; send(`channel=${plant.channel}&do=${action}`); };
+  return b;
+}
+// Umidade das últimas 48 h: uma amostra a cada 10 min, a mais nova à direita.
+function chart(values) {
+  let d = '', pen = 'M';
+  values.forEach((v, i) => {
+    if (v === null) { pen = 'M'; return; }
+    d += `${pen}${(288 - values.length + i) / 287 * 300} ${58 - v * .56}`;
+    pen = 'L';
+  });
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 300 60');
+  svg.setAttribute('preserveAspectRatio', 'none');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Umidade da terra nas últimas 48 horas');
+  svg.innerHTML = `<path d="${d}" fill="none" stroke="#3f8f63" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+  return svg;
+}
+function pot(p) {
+  const s = el('section');
+  s.append(el('h2', p.name || `Vaso do canal ${p.channel}`));
+  if (p.moisture_pct !== null) {
+    const dry = p.moisture_pct < p.moisture_min;
+    s.append(el('div', `${p.moisture_pct}%`, dry ? 'now dry' : 'now'));
+    s.append(el('div', dry ? `de umidade: terra seca (mínimo ${p.moisture_min}%)` : 'de umidade na terra'));
+  }
+  if (p.light_pct !== null) s.append(el('div', `Luz: ${p.light_pct}%`));
+  if (p.water_lockout) s.append(el('div', 'Rega automática suspensa: a umidade não subiu. Confira a água e a mangueira.', 'warn'));
+  if ((histories[p.channel] || []).filter(v => v !== null).length > 1) {
+    s.append(chart(histories[p.channel]), el('small', 'Últimas 48 horas'));
+    s.append(el('br'));
+  }
+  if (p.has_pump) {
+    const b = button(p.watering ? 'Regando…' : 'Regar agora', p, 'water');
+    b.disabled = p.watering;
+    s.append(b);
+  }
+  if (p.has_lamp) {
+    s.append(button(p.lamp_on ? 'Apagar lâmpada' : 'Acender lâmpada', p, p.lamp_on ? 'lamp_off' : 'lamp_on', true));
+    if (p.lamp_by_hand) s.append(button('Lâmpada no automático', p, 'lamp_auto', true));
+  }
+  return s;
+}
+let timer;
+async function refresh() {
+  clearTimeout(timer);
+  try {
+    const s = await (await fetch('/status', { signal: AbortSignal.timeout(8000) })).json();
+    // o ESP32 não tem relógio com bateria: depois de um apagão, usa a hora do celular
+    if (!s.clock_ok) send(`clock=${Math.floor(Date.now() / 60000) - new Date().getTimezoneOffset()}`);
+    note.textContent = 'Sem contato com o servidor. Você está falando direto com o aparelho da horta.';
+    main.replaceChildren(...s.plants.map(pot));
+    timer = setTimeout(refresh, 5000);
+  } catch {
+    note.textContent = 'Sem resposta. Se o Wi-Fi de casa voltou, use o painel de sempre.';
+    timer = setTimeout(refresh, 5000);
+  }
+}
+async function loadHistories() {
+  try {
+    const s = await (await fetch('/status')).json();
+    for (const p of s.plants) histories[p.channel] = await (await fetch(`/history?channel=${p.channel}`)).json();
+  } catch { /* tenta de novo depois */ }
+}
+loadHistories().then(refresh);
+setInterval(loadHistories, 600000);
+</script>
+</html>

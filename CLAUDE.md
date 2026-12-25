@@ -4,11 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project overview
 
-Home plant monitoring + auto-watering system. Three independently-deployed pieces communicate over plain HTTP/JSON (and one raw WebSocket) on the home LAN (no message broker):
+Home plant monitoring + auto-watering system. Independently-deployed pieces communicate over plain HTTP/JSON (and one raw WebSocket) on the home LAN (no message broker):
 
 - `firmware/plant-node` — ESP-IDF (C) firmware for an ESP32 that reads soil moisture / DHT22 / LDR sensors for several plants and drives relays per plant: a pump to water it and, optionally, a grow lamp.
 - `firmware/plant-cam` — ESP-IDF (C) firmware for an ESP32-CAM that takes periodic photos and uploads them.
 - `backend/` — Java/Maven server (Javalin): ingests sensor data and photos, stores history in SQLite, runs a color-heuristic "plant health" check on photos, pushes live updates to the dashboard over a raw WebSocket, and sends Web Push notifications.
+- `gateway/` — optional Java/Maven (Javalin) relay for the internet (Railway), used by the family app's Java API. Not needed at home.
 - `frontend/` — a plain HTML/CSS/JS PWA dashboard, served as static files directly by the backend.
 
 ## Commands
@@ -28,10 +29,11 @@ java -jar target/plant-monitor-backend.jar generate-vapid  # one-time: writes ba
 ```bash
 mvn test        # JUnit 5: ingest/commands/photo flow, API-key guard, retention (boots the real app on a random port, temp data dir)
 mvn verify      # what CI runs (.github/workflows/backend.yml)
+(cd ../gateway && mvn verify)   # gateway tests, also in CI; config: PORT, APP_KEY, HOME_KEY (32+ chars, different)
 docker build -t plant-monitor .   # whole-repo image (backend + frontend); systemd alternative in deploy/plant-monitor.service
 ```
 
-Optional backend env vars (all unset by default; template in `deploy/plant-monitor.env.example`): `PORT`, `DATA_DIR` (default `data`), `DEVICE_API_KEY` (see decision 10), `CORS_ORIGINS` (default none — the dashboard is same-origin), `READINGS_RETENTION_DAYS`/`PHOTOS_RETENTION_DAYS`/`EVENTS_RETENTION_DAYS` (defaults 90/30/180, `0` disables).
+Optional backend env vars (all unset by default; template in `deploy/plant-monitor.env.example`): `PORT`, `DATA_DIR` (default `data`), `DEVICE_API_KEY` (see decision 10), `CORS_ORIGINS` (default none — the dashboard is same-origin), `READINGS_RETENTION_DAYS`/`PHOTOS_RETENTION_DAYS`/`EVENTS_RETENTION_DAYS` (defaults 90/30/180, `0` disables), `GATEWAY_URL`/`GATEWAY_KEY` (decision 18).
 
 `Main.java` dispatches on `args[0]` (`start` is the default if omitted) — `App`, `Simulator`, `GenerateVapidKeys` are the three entry points, all bundled into the same jar. Backend tests live in `backend/src/test/java` (`TestServer` is the shared harness); there is no linter, and no firmware tests or firmware CI (ESP-IDF isn't available in CI/cloud sessions).
 
@@ -101,9 +103,15 @@ Decisions baked into the code that matter for making consistent changes:
 
 17. **`water_mode`** is `moisture`, `schedule` or `manual` (it replaced the `auto_water` column; the API still accepts `auto_water`, and `/config` still sends it for older firmware). For `schedule` the device computes the due slot from `water_time_min`/`water_time2_min`, `water_every_days` counted from `water_start_day`, ignoring slots before `water_since` (when it was saved). The last served slot is kept in NVS so a reboot doesn't water twice.
 
+18. **Outside access goes through `gateway/`, and the home server dials out.** `GatewayAgent` (started from `App.start()` only when `GATEWAY_URL` is set) keeps a WebSocket to `/agent`; the gateway turns `/v1/*` requests (Bearer `APP_KEY`) into frames over it. The route allowlist exists on both sides on purpose: change `Gateway.create()` and `GatewayAgent.ALLOWED` together. Nothing is queued while home is offline (503), and `water_now` commands older than 5 minutes are never delivered to a device. Contract: `doc/acesso-de-fora.md`.
+
+19. **Emergency networks are automatic, by user requirement: no manual step when an outage happens.** (a) `deploy/horta-wifi.sh` (systemd, NetworkManager only, Debian/Arch families): when the monitor is running and the *router* is gone (not merely the internet: the home Wi-Fi would still be up and the names would clash) for ~1 min, the server PC becomes an access point with the home SSID, password **and its own home IP**, so nodes and phones need no change. (b) `plant-node`: after 3 min without the backend (`EMERGENCY_AFTER_SEC`, deliberately longer than (a)), it opens `Horta-XXXX` and serves `panel.html` at 192.168.4.1 (`local_panel.c`; requires Kconfig `PLANT_AP_PASSWORD`). HTTP handlers run in another task: they only read published state and record requests; the main loop drives the relays.
+
+20. **`plant-node` survives power cuts.** The last `/config` is kept in NVS (written only when it changes) and 48 h of 10-min samples in RAM; unsent ones go to `POST /api/ingest/history` when the backend returns. With no clock after a reboot, scheduled pots with a soil sensor fall back to the moisture minimum. Changing `remote_plant_config_t` invalidates the saved blob only if its size changes: reordering same-size fields would misread it.
+
 ## Backend request contracts
 
-- `IngestController` — device-facing writes: `POST /api/ingest/sensors` (`{device_id, temp_c, humidity_pct, light_pct?, plants:[{channel, moisture_pct, pump_active, soil_raw?, light_pct?, light_raw?, lamp_on?, water_lockout?}], waterings?:[{uid, channel, reason, duration_s, moisture_before, moisture_after, age_s}]}`; fields marked `?` are absent in older firmware) and `POST /api/ingest/photo` (multipart; fields `camera_id`, optional `plant_id`, file field `photo`).
+- `IngestController` — device-facing writes: `POST /api/ingest/sensors` (`{device_id, temp_c, humidity_pct, light_pct?, plants:[{channel, moisture_pct, pump_active, soil_raw?, light_pct?, light_raw?, lamp_on?, water_lockout?}], waterings?:[{uid, channel, reason, duration_s, moisture_before, moisture_after, age_s}]}`; fields marked `?` are absent in older firmware), `POST /api/ingest/history` (`{device_id, samples:[{age_s, plants:[{channel, moisture_pct, light_pct}]}]}`, readings kept during an outage) and `POST /api/ingest/photo` (multipart; fields `camera_id`, optional `plant_id`, file field `photo`).
 - `CommandsController` — device-facing reads: `GET /api/devices/:deviceId/commands`, `GET /api/devices/:deviceId/config`; dashboard-facing: `POST /api/plants/:id/water-now`.
 - `PlantsController` — dashboard CRUD for plants plus `/history`, `/events`, `/waterings` and `POST /calibrate` (`{point: dry|wet|dark|bright}`).
 - `PushController` — Web Push VAPID public key + subscribe.

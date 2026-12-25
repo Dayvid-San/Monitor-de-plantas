@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "history.h"
 
 typedef struct {
     int channel;
@@ -40,10 +41,13 @@ typedef struct {
 
 typedef struct {
     int channel;
+    char name[32];         // para o painel de emergência
     int moisture_min;
     int moisture_max;
     bool has_soil_sensor;  // sem o sensor no vaso, o pino solto daria leituras falsas
     bool has_light_sensor;
+    bool has_pump;
+    bool has_lamp;
     water_mode_t water_mode;
     int water_time_min;    // horários de rega em minutos desde a meia-noite; o segundo é -1 se não usado
     int water_time2_min;
@@ -67,6 +71,10 @@ typedef struct {
 esp_err_t backend_send_readings(const char *device_id, float temp_c, float humidity_pct,
                                  const plant_reading_t *readings, size_t count,
                                  uint32_t boot_id, const watering_t *waterings, size_t watering_count);
+
+// Leituras feitas enquanto o backend estava fora. channels[] dá o canal de cada posição das amostras.
+esp_err_t backend_send_history(const char *device_id, const int *channels, size_t channel_count,
+                               const history_sample_t *samples, size_t count);
 
 esp_err_t backend_fetch_commands(const char *device_id, pending_command_t *out_commands,
                                   size_t max_commands, size_t *out_count);

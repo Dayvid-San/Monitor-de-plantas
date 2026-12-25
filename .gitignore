@@ -3,6 +3,10 @@ backend/target/
 backend/dependency-reduced-pom.xml
 backend/data/
 
+# Gateway (Maven)
+gateway/target/
+gateway/dependency-reduced-pom.xml
+
 # Firmware (ESP-IDF) — gerado ou específico de cada máquina/hardware
 firmware/*/build/
 firmware/*/sdkconfig

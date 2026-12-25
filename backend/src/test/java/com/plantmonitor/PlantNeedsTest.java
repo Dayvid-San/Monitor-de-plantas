@@ -184,6 +184,34 @@ class PlantNeedsTest {
     }
 
     @Test
+    void readingsKeptDuringOutageFillTheHistoryOnce(@TempDir Path dir) throws Exception {
+        try (TestServer s = new TestServer(dir, null)) {
+            String url = "/api/plants/" + s.createPlant("A", "esp-1", 0);
+            Map<String, Object> body = Map.of("device_id", "esp-1", "samples", List.of(
+                Map.of("age_s", 7200, "plants", List.of(Map.of("channel", 0, "moisture_pct", 40, "light_pct", 10), Map.of("channel", 9, "moisture_pct", 1))),
+                Map.of("age_s", 6600, "plants", List.of(Map.of("channel", 0, "moisture_pct", 39, "light_pct", 12)))));
+            assertEquals(201, s.postJson("/api/ingest/history", body).status());
+            assertEquals(201, s.postJson("/api/ingest/history", body).status());
+
+            List<?> history = list(s, url + "/history");
+            assertEquals(2, history.size(), "reenvio não duplica");
+            assertEquals(40.0, ((Map<?, ?>) history.get(0)).get("moisture_pct"));
+            assertEquals(400, s.postJson("/api/ingest/history", Map.of("device_id", "esp-1")).status());
+        }
+    }
+
+    @Test
+    void oldWaterNowIsNotDeliveredAfterAnOutage(@TempDir Path dir) throws Exception {
+        try (TestServer s = new TestServer(dir, null)) {
+            String url = "/api/plants/" + s.createPlant("A", "esp-1", 0);
+            s.postJson(url + "/water-now", Map.of());
+            Database.update("UPDATE commands SET created_at = datetime('now', '-10 minutes')");
+            assertEquals(202, s.postJson(url + "/water-now", Map.of()).status());
+            assertEquals(1, list(s, "/api/devices/esp-1/commands").size());
+        }
+    }
+
+    @Test
     void databaseFromPreviousVersionGainsNewColumns(@TempDir Path dir) throws Exception {
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + dir.resolve("plants.db"));
              Statement st = c.createStatement()) {

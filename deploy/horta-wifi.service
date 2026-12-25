@@ -1,0 +1,24 @@
+# Cria a rede Wi-Fi de emergência quando o roteador some (ver horta-wifi.sh).
+#
+# Instalação, uma vez só, a partir da raiz do repositório:
+#   sudo install -m 755 deploy/horta-wifi.sh /usr/local/bin/horta-wifi
+#   sudo install -m 644 deploy/horta-wifi.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now horta-wifi
+#   journalctl -u horta-wifi -f                                       # logs
+[Unit]
+Description=Rede Wi-Fi de emergência da horta
+After=NetworkManager.service
+Requires=NetworkManager.service
+
+[Service]
+# A mesma PORT do monitor; HORTA_SSID e HORTA_SENHA, se preciso.
+EnvironmentFile=-/etc/plant-monitor.env
+EnvironmentFile=-/etc/horta-wifi.env
+ExecStart=/usr/local/bin/horta-wifi
+StateDirectory=horta-wifi
+StateDirectoryMode=0700
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

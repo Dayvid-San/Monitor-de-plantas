@@ -12,6 +12,10 @@ Não. Tudo roda na sua rede Wi-Fi de casa — sensores, backend e dashboard se
 comunicam localmente. Internet só é necessária se você quiser acessar o
 dashboard de fora de casa (veja a etapa 6 da [instalação](instalacao.md)).
 
+**E num apagão, ou se o roteador parar?**
+O que tiver bateria ou nobreak continua: o computador ou o próprio ESP32 cria uma rede
+Wi-Fi sozinho para você ver a horta. Veja [Sem energia ou internet](sem-energia-ou-internet.md).
+
 **Posso usar sem a câmera?**
 Sim. A câmera é opcional — sem ela, você ainda tem umidade do solo,
 temperatura, umidade do ar, luz e rega automática. Só não terá o selo de
@@ -40,7 +44,7 @@ pelo próprio ESP32, não pelo backend. O que para de funcionar enquanto o
 backend está desligado é o dashboard, o histórico e as notificações.
 
 **Posso mudar os limiares de umidade depois de já ter cadastrado a planta?**
-Sim, a qualquer momento, pelo botão "Limiares" no card da planta — veja
+Sim, a qualquer momento, pelo botão "Ajustar" no card da planta — veja
 [Usando o dashboard](usando-o-dashboard.md).
 
 **Quanto tempo demora entre eu mandar "Regar agora" e a bomba realmente ligar?**
