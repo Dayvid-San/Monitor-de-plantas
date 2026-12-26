@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Simulador da horta</title>
+<style>
+:root{color-scheme:light dark}
+body{font:17px/1.5 system-ui,sans-serif;max-width:34rem;margin:0 auto;padding:1rem}
+h1{font-size:1.3rem;margin:0 0 .5rem}
+h2{font-size:1.1rem;margin:1rem 0 .3rem}
+section{border:1px solid #8886;border-radius:12px;padding:0 1rem 1rem;margin-bottom:1rem}
+button{font:inherit;min-height:44px;padding:0 1rem;margin:.4rem .4rem 0 0;border-radius:8px;border:1px solid #8888;cursor:pointer}
+button[aria-pressed=true]{background:#2c6e49;color:#fff}
+progress{width:100%;height:1rem}
+.note{opacity:.7}
+</style>
+<h1>Simulador da horta</h1>
+<p class="note">Painel da horta: <a data-port="3000">porta 3000</a>. Painel de emergência do ESP32: <a data-port="8081">porta 8081</a>.</p>
+<p id="status" role="status">Carregando…</p>
+<div id="plants"></div>
+<section>
+  <h2>Provocar problemas</h2>
+  <button id="wifi" data-do="wifi"></button>
+  <button id="tank" data-do="tank"></button>
+  <h2>Luz do dia</h2>
+  <button data-do="ciclo">Passando (4 min)</button>
+  <button data-do="dia">Sempre dia</button>
+  <button data-do="noite">Sempre noite</button>
+  <p class="note">Para derrubar o servidor: <code>docker compose stop backend</code>. Para um apagão no ESP32: <code>docker compose restart esp32</code>.</p>
+</section>
+<script>
+const $ = id => document.getElementById(id);
+document.querySelectorAll('[data-port]').forEach(a => a.href = `http://${location.hostname}:${a.dataset.port}`);
+async function act(body) { await fetch('/acao', { method: 'POST', body }); refresh(); }
+document.querySelectorAll('button[data-do]').forEach(b => b.onclick = () => act(`do=${b.dataset.do}`));
+const cards = [];
+function card(i) {
+  const s = document.createElement('section');
+  s.innerHTML = '<h2></h2><progress max="100"></progress><div></div><button>Secar a terra</button>';
+  s.querySelector('button').onclick = () => act(`do=dry&plant=${i}`);
+  $('plants').append(s);
+  return s;
+}
+async function refresh() {
+  let w;
+  try { w = await (await fetch('/estado')).json(); }
+  catch { $('status').textContent = 'O simulador parou de responder.'; return; }
+  $('status').textContent = `ESP32 virtual ${w.esp_online ? 'ligado' : 'sem responder'}` +
+    ` · luz natural ${w.natural_light}%` + (w.emergency ? ' · rede de emergência ABERTA' : '');
+  w.plants.forEach((p, i) => {
+    const s = cards[i] ||= card(i);
+    s.querySelector('h2').textContent = p.name;
+    s.querySelector('progress').value = p.soil;
+    s.querySelector('div').textContent = `Umidade ${p.soil}% · bomba ${p.pump ? 'LIGADA' : 'parada'} · lâmpada ${p.lamp ? 'ACESA' : 'apagada'}`;
+  });
+  $('wifi').textContent = w.wifi ? 'Desligar o roteador' : 'Religar o roteador';
+  $('wifi').setAttribute('aria-pressed', !w.wifi);
+  $('tank').textContent = w.tank_empty ? 'Encher o reservatório' : 'Esvaziar o reservatório';
+  $('tank').setAttribute('aria-pressed', w.tank_empty);
+  document.querySelectorAll('[data-do=ciclo],[data-do=dia],[data-do=noite]').forEach(b => b.setAttribute('aria-pressed', b.dataset.do === w.light));
+}
+(async function loop() { await refresh(); setTimeout(loop, 1000); })();
+</script>
