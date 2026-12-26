@@ -17,6 +17,7 @@ public class PlantsController {
     private static final int MAX_HISTORY_HOURS = 24 * 30; // 30 dias
 
     public static void register(Javalin app) {
+        app.get("/api/equipment", PlantsController::equipment);
         app.get("/api/plants", PlantsController::list);
         app.post("/api/plants", PlantsController::create);
         app.patch("/api/plants/{id}", PlantsController::update);
@@ -25,6 +26,20 @@ public class PlantsController {
         app.get("/api/plants/{id}/events", PlantsController::events);
         app.get("/api/plants/{id}/waterings", PlantsController::waterings);
         app.post("/api/plants/{id}/calibrate", PlantsController::calibrate);
+    }
+
+    /** Equipamentos que já falaram com o backend e ainda não estão ligados a nenhuma planta. */
+    private static void equipment(Context ctx) {
+        Map<String, Object> out = new HashMap<>();
+        out.put("channels", Database.queryAll(
+            "SELECT d.device_id, d.channel, d.moisture_pct, d.temp_c, d.humidity_pct, d.light_pct, d.last_seen " +
+            "FROM detected_channels d WHERE NOT EXISTS " +
+            "(SELECT 1 FROM plants p WHERE p.device_id = d.device_id AND p.channel = d.channel) " +
+            "ORDER BY d.device_id, d.channel"));
+        out.put("cameras", Database.queryAll(
+            "SELECT c.camera_id, c.last_seen FROM cameras c WHERE NOT EXISTS " +
+            "(SELECT 1 FROM plants p WHERE p.camera_id = c.camera_id) ORDER BY c.camera_id"));
+        ctx.json(out);
     }
 
     private static void list(Context ctx) {
@@ -61,6 +76,7 @@ public class PlantsController {
         }
         row.put("name", name);
         row.put("species", body.get("species"));
+        row.put("camera_id", body.get("camera_id") instanceof String c && !c.isBlank() ? c : null);
         row.put("device_id", deviceId);
         row.put("channel", channel);
         row.putAll(scheduleAnchor(row));
@@ -92,7 +108,7 @@ public class PlantsController {
 
         Map<String, Object> body = ctx.bodyAsClass(Map.class);
         Map<String, Object> updates = readSettings(body);
-        for (String field : new String[]{"name", "species"}) {
+        for (String field : new String[]{"name", "species", "camera_id"}) {
             if (body.containsKey(field)) updates.put(field, body.get(field));
         }
         if (updates.isEmpty()) {

@@ -80,6 +80,12 @@ public class Database {
                     st.execute(trimmed);
                 }
             }
+            // O esquema não migra sozinho: coluna nova em tabela existente entra aqui, tolerando já existir.
+            try {
+                st.execute("ALTER TABLE plants ADD COLUMN camera_id TEXT");
+            } catch (SQLException e) {
+                if (e.getMessage() == null || !e.getMessage().contains("duplicate column")) throw e;
+            }
         }
     }
 

@@ -129,4 +129,30 @@ class IngestAndCommandsTest {
         ImageIO.write(img, "jpg", out);
         return out.toByteArray();
     }
+
+    @Test
+    void unregisteredChannelAndCameraAreOfferedAsEquipment(@TempDir Path dir) throws Exception {
+        try (TestServer s = new TestServer(dir, null)) {
+            assertEquals(201, s.postJson("/api/ingest/sensors", sensors("esp-9", 3, 44.0, false)).status());
+            assertEquals(201, s.postPhoto("cam-9", solidJpeg(new Color(40, 160, 50))).status());
+
+            Map<?, ?> eq = (Map<?, ?>) s.get("/api/equipment").json();
+            List<?> channels = (List<?>) eq.get("channels");
+            assertEquals(1, channels.size());
+            assertEquals("esp-9", ((Map<?, ?>) channels.get(0)).get("device_id"));
+            assertEquals(44.0, ((Number) ((Map<?, ?>) channels.get(0)).get("moisture_pct")).doubleValue());
+            assertEquals("cam-9", ((Map<?, ?>) ((List<?>) eq.get("cameras")).get(0)).get("camera_id"));
+
+            // Ao cadastrar o pote ligando canal e câmera, o equipamento sai da lista e a foto passa a ir para a planta.
+            assertEquals(201, s.postJson("/api/plants", Map.of("name", "Jiboia", "device_id", "esp-9", "channel", 3,
+                "camera_id", "cam-9")).status());
+            eq = (Map<?, ?>) s.get("/api/equipment").json();
+            assertTrue(((List<?>) eq.get("channels")).isEmpty());
+            assertTrue(((List<?>) eq.get("cameras")).isEmpty());
+
+            s.postPhoto("cam-9", solidJpeg(new Color(40, 160, 50)));
+            Map<?, ?> plant = (Map<?, ?>) ((List<?>) s.get("/api/plants").json()).get(0);
+            assertNotNull(plant.get("latest_photo"));
+        }
+    }
 }

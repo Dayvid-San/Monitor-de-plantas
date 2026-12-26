@@ -64,6 +64,9 @@ Todo `PATCH` de planta enfileira o comando `refresh_config` (no máximo um pende
 ### `POST /api/plants/:id/water-now`
 Responde `409` se o vaso não tem bomba. Só enfileira uma linha em `commands`; não fala com o dispositivo diretamente (não há conexão persistente com o ESP32).
 
+### `GET /api/equipment`
+Equipamentos já vistos e ainda sem planta: `channels` (canais de sensor que enviaram leitura mas não têm planta, com a última leitura; vêm de `detected_channels`, preenchida em `IngestController` no lugar do antigo "ignora silenciosamente") e `cameras` (câmeras que enviaram foto e nenhuma planta usa em `plants.camera_id`). Cadastrar a planta com o mesmo `(device_id, channel)`/`camera_id` tira o item da lista. Foto sem `plant_id` no firmware vai para a planta cuja `camera_id` é a da câmera. `plants.camera_id` entra por `ALTER TABLE` tolerante em `Database.applySchema` (o esquema não migra sozinho).
+
 ### `PlantsController`
 CRUD padrão + `GET /:id/history?hours=N` (default 48, **limitado a `MAX_HISTORY_HOURS` = 720 horas/30 dias** — valores maiores, negativos ou não numéricos são normalizados em vez de dar erro) + `GET /:id/events` (últimos 50) + `GET /:id/waterings` (últimas 50; `moisture_later` é a primeira leitura entre 10 e 60 min depois) + `POST /:id/calibrate` (`{point: dry|wet|dark|bright}` grava a última leitura bruta, de no máximo 3 min, como extremo do sensor; `409` sem leitura recente ou se os dois pontos forem quase iguais). Faixas inválidas (mín. ≥ máx., janela de luz invertida) respondem `400`. `POST /` com `(device_id, channel)` já existente responde `409` com mensagem clara (captura `Database.DbException` com `sqliteErrorCode == "SQLITE_CONSTRAINT_UNIQUE"`) em vez de deixar o erro cru subir. `DELETE /:id` — como `readings`/`events` têm `ON DELETE CASCADE` e `photos.plant_id` tem `ON DELETE SET NULL`, apagar uma planta apaga seu histórico de leituras/eventos mas **as fotos permanecem no disco e no banco**, só perdem o vínculo.
 
