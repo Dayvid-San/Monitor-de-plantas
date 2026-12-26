@@ -27,6 +27,7 @@ Quando algo não sair como esperado:
 | [Visão geral](visao-geral.md) | Entender o sistema antes de comprar ou instalar qualquer coisa |
 | [Lista de compras](lista-de-compras.md) | Saber exatamente o que comprar e onde ligar cada fio |
 | [Instalação](instalacao.md) | Colocar tudo para funcionar, do zero |
+| [Simulador](simulador.md) | Testar a horta inteira no computador, sem comprar nada |
 | [Usando o dashboard](usando-o-dashboard.md) | Referência do dia a dia depois de instalado |
 | [Sem energia ou internet](sem-energia-ou-internet.md) | Saber o que continua funcionando num apagão e preparar as redes de emergência |
 | [Acesso de fora](acesso-de-fora.md) | Ligar a horta ao app da família pela internet |

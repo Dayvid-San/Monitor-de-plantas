@@ -35,6 +35,10 @@ Optional backend env vars (all unset by default; template in `deploy/plant-monit
 
 `Main.java` dispatches on `args[0]` (`start` is the default if omitted) — `App`, `Simulator`, `GenerateVapidKeys` are the three entry points, all bundled into the same jar. Backend tests live in `backend/src/test/java` (`TestServer` is the shared harness); there is no linter, and no firmware tests or firmware CI (ESP-IDF isn't available in CI/cloud sessions).
 
+### Simulator (`simulador/`)
+
+`cd simulador && docker compose up --build` runs the real `plant-node` firmware under Espressif's QEMU against the real backend. `esp32/sim.c` replaces Wi-Fi, ADC, DHT22, pump and lamp with linker `--wrap` (no `#ifdef` in the firmware); `mundo/mundo.py` simulates soil, light and router. Adding a hardware call to the firmware may need a matching wrap in `montar.sh` and `sim.c`. See `doc/simulador.md`.
+
 ### Firmware (`firmware/plant-node`, `firmware/plant-cam`)
 
 Requires ESP-IDF v5.x exported into the shell (`. $IDF_PATH/export.sh` or equivalent) — not available in every environment, so firmware changes may need to be validated by careful reading rather than a build.

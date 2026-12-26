@@ -1,0 +1,6 @@
+*
+!firmware/plant-node
+!simulador/esp32
+firmware/plant-node/build
+firmware/plant-node/sdkconfig
+firmware/plant-node/managed_components
