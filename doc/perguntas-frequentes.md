@@ -12,6 +12,10 @@ Não. Tudo roda na sua rede Wi-Fi de casa — sensores, backend e dashboard se
 comunicam localmente. Internet só é necessária se você quiser acessar o
 dashboard de fora de casa (veja a etapa 6 da [instalação](instalacao.md)).
 
+**E num apagão, ou se o roteador parar?**
+O que tiver bateria ou nobreak continua: o computador ou o próprio ESP32 cria uma rede
+Wi-Fi sozinho para você ver a horta. Veja [Sem energia ou internet](sem-energia-ou-internet.md).
+
 **Posso usar sem a câmera?**
 Sim. A câmera é opcional — sem ela, você ainda tem umidade do solo,
 temperatura, umidade do ar, luz e rega automática. Só não terá o selo de
@@ -29,9 +33,10 @@ pior a nota). Serve como um alerta para você dar uma olhada, não substitui
 seu próprio julgamento.
 
 **Uma planta pode compartilhar sensor de temperatura/luz com outra?**
-Sim — o sensor de temperatura/umidade do ar e o de luz são compartilhados
-entre todas as plantas ligadas ao mesmo ESP32 (só a umidade do solo é
-individual, um sensor por vaso).
+Sim — o sensor de temperatura/umidade do ar é compartilhado entre todas as
+plantas ligadas ao mesmo ESP32. O de luz pode ser dividido, mas o ideal é um
+por planta quando cada uma tem a sua lâmpada. A umidade do solo é sempre
+individual, um sensor por vaso.
 
 **O que acontece se o backend (computador) ficar desligado por um tempo?**
 A rega automática continua funcionando normalmente — essa decisão é tomada
@@ -39,7 +44,7 @@ pelo próprio ESP32, não pelo backend. O que para de funcionar enquanto o
 backend está desligado é o dashboard, o histórico e as notificações.
 
 **Posso mudar os limiares de umidade depois de já ter cadastrado a planta?**
-Sim, a qualquer momento, pelo botão "Limiares" no card da planta — veja
+Sim, a qualquer momento, pelo botão "Ajustar" no card da planta — veja
 [Usando o dashboard](usando-o-dashboard.md).
 
 **Quanto tempo demora entre eu mandar "Regar agora" e a bomba realmente ligar?**

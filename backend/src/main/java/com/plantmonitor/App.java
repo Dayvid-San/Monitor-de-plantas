@@ -6,6 +6,7 @@ import com.plantmonitor.routes.CommandsController;
 import com.plantmonitor.routes.IngestController;
 import com.plantmonitor.routes.PlantsController;
 import com.plantmonitor.routes.PushController;
+import com.plantmonitor.service.FamilyAppLink;
 import com.plantmonitor.service.NotificationService;
 import com.plantmonitor.service.RetentionService;
 import com.plantmonitor.service.SchedulerService;
@@ -33,6 +34,10 @@ public class App {
         RetentionService.start();
 
         app.start(port);
+        String appUrl = System.getenv("FAMILY_APP_URL");
+        if (appUrl != null && !appUrl.isBlank()) {
+            new FamilyAppLink(appUrl.trim(), System.getenv("FAMILY_APP_KEY"), port).start();
+        }
         System.out.println("Backend do monitor de plantas rodando em http://localhost:" + port);
         if (System.getenv("DEVICE_API_KEY") == null || System.getenv("DEVICE_API_KEY").isBlank()) {
             System.out.println("[app] DEVICE_API_KEY não definida: os endpoints dos dispositivos aceitam qualquer origem da rede.");

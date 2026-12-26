@@ -29,6 +29,14 @@ menu "Plant Node Configuration"
             Precisa ser igual à variável de ambiente DEVICE_API_KEY do backend.
             Deixe vazio se o backend não exige chave.
 
+    config PLANT_AP_PASSWORD
+        string "Senha da rede de emergência (8 a 63 caracteres)"
+        default ""
+        help
+            Quando o servidor some por mais de 3 minutos (sem Wi-Fi ou computador desligado), o ESP32
+            cria a rede "Horta-XXXX" com esta senha e mostra um painel simples em http://192.168.4.1.
+            Vazio = sem rede de emergência. Não use a senha do Wi-Fi de casa.
+
     config PLANT_READ_INTERVAL_SEC
         int "Intervalo entre leituras/envios (segundos)"
         default 60

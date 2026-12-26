@@ -1,5 +1,6 @@
 #include "wifi_connect.h"
 
+#include <stdio.h>
 #include <string.h>
 #include "esp_wifi.h"
 #include "esp_event.h"
@@ -19,6 +20,7 @@ static EventGroupHandle_t s_wifi_event_group;
 #define WIFI_LOG_EVERY_N_RETRIES 10
 
 static int s_retry_num = 0;
+static volatile bool s_ap_active = false;
 
 static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_id, void *event_data)
 {
@@ -28,6 +30,7 @@ static void event_handler(void *arg, esp_event_base_t event_base, int32_t event_
         // Reconecta sempre, sem limite de tentativas: um roteador fora do ar por
         // alguns minutos não pode deixar o ESP32 offline até alguém reiniciá-lo.
         xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+        if (s_ap_active) return; // quem reconecta é wifi_ap_retry_station()
         esp_wifi_connect();
         s_retry_num++;
         if (s_retry_num == 1 || s_retry_num % WIFI_LOG_EVERY_N_RETRIES == 0) {
@@ -82,4 +85,57 @@ esp_err_t wifi_connect_start(const char *ssid, const char *password)
     ESP_LOGW(TAG, "Sem Wi-Fi após %d ms; seguindo offline e tentando reconectar em segundo plano",
              WIFI_BOOT_TIMEOUT_MS);
     return ESP_ERR_TIMEOUT;
+}
+
+bool wifi_is_connected(void)
+{
+    return (xEventGroupGetBits(s_wifi_event_group) & WIFI_CONNECTED_BIT) != 0;
+}
+
+esp_err_t wifi_ap_start(const char *password)
+{
+    static esp_netif_t *s_ap_netif;
+    if (!s_ap_netif) s_ap_netif = esp_netif_create_default_wifi_ap(); // inclui o DHCP, em 192.168.4.1
+
+    uint8_t mac[6];
+    esp_err_t err = esp_wifi_get_mac(WIFI_IF_STA, mac);
+    if (err != ESP_OK) return err;
+
+    wifi_config_t config = { 0 };
+    int len = snprintf((char *)config.ap.ssid, sizeof(config.ap.ssid), "Horta-%02X%02X", mac[4], mac[5]);
+    config.ap.ssid_len = len;
+    strncpy((char *)config.ap.password, password, sizeof(config.ap.password) - 1);
+    config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+    config.ap.max_connection = 4;
+
+    s_ap_active = true;
+    err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_AP, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Rede de emergência não abriu: %s", esp_err_to_name(err));
+        wifi_ap_stop();
+        return err;
+    }
+    ESP_LOGW(TAG, "Rede de emergência \"%s\" no ar, painel em http://192.168.4.1", (char *)config.ap.ssid);
+    return ESP_OK;
+}
+
+void wifi_ap_stop(void)
+{
+    s_ap_active = false;
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err != ESP_OK) ESP_LOGE(TAG, "Rede de emergência não fechou: %s", esp_err_to_name(err));
+    // caiu enquanto o AP estava no ar: retoma a reconexão automática
+    if (!wifi_is_connected()) esp_wifi_connect();
+}
+
+void wifi_ap_retry_station(void)
+{
+    if (!wifi_is_connected()) esp_wifi_connect();
+}
+
+bool wifi_ap_has_clients(void)
+{
+    wifi_sta_list_t list;
+    return esp_wifi_ap_get_sta_list(&list) == ESP_OK && list.num > 0;
 }

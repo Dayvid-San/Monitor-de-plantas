@@ -22,6 +22,7 @@ public class IngestController {
 
     public static void register(Javalin app) {
         app.post("/api/ingest/sensors", IngestController::handleSensors);
+        app.post("/api/ingest/history", IngestController::handleHistory);
         app.post("/api/ingest/photo", IngestController::handlePhoto);
     }
 
@@ -60,62 +61,117 @@ public class IngestController {
                 continue;
             }
 
-            Double moisturePct = JsonUtil.asDouble(p.get("moisture_pct"));
+            // sem o sensor no vaso, o pino solto do ESP32 devolve um número qualquer: descarta
+            boolean hasSoil = CommandsController.has(plant, "has_soil_sensor");
+            boolean hasLight = CommandsController.has(plant, "has_light_sensor");
+            Double moisturePct = hasSoil ? JsonUtil.asDouble(p.get("moisture_pct")) : null;
             boolean pumpActive = JsonUtil.asBool(p.get("pump_active"));
             long plantId = JsonUtil.asLong(plant.get("id"));
+            // cada planta pode ter seu próprio sensor de luz; sem ele vale o do dispositivo
+            Double plantLightPct = p.containsKey("light_pct") ? JsonUtil.asDouble(p.get("light_pct")) : lightPct;
+            if (!hasLight) plantLightPct = null;
+            boolean lampOn = JsonUtil.asBool(p.get("lamp_on"));
 
             Database.update(
-                "INSERT INTO readings (plant_id, moisture_pct, temp_c, humidity_pct, light_pct, pump_active) VALUES (?, ?, ?, ?, ?, ?)",
-                plantId, moisturePct, tempC, humidityPct, lightPct, pumpActive ? 1 : 0);
+                "INSERT INTO readings (plant_id, moisture_pct, temp_c, humidity_pct, light_pct, pump_active, soil_raw, light_raw, lamp_on) " +
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                plantId, moisturePct, tempC, humidityPct, plantLightPct, pumpActive ? 1 : 0,
+                hasSoil ? JsonUtil.asInt(p.get("soil_raw")) : null, hasLight ? JsonUtil.asInt(p.get("light_raw")) : null, lampOn ? 1 : 0);
 
             Map<String, Object> readingPayload = new HashMap<>();
             readingPayload.put("plant_id", plantId);
             readingPayload.put("moisture_pct", moisturePct);
             readingPayload.put("temp_c", tempC);
             readingPayload.put("humidity_pct", humidityPct);
-            readingPayload.put("light_pct", lightPct);
+            readingPayload.put("light_pct", plantLightPct);
+            readingPayload.put("lamp_on", lampOn);
             readingPayload.put("pump_active", pumpActive);
             readingPayload.put("ts", JsonUtil.nowIso());
             SocketHub.broadcast("reading:new", readingPayload);
 
-            if (pumpActive) {
-                checkPumpEffectiveness(plant);
+            // firmware antigo não manda o campo: não mexe no estado
+            if (p.containsKey("water_lockout")) {
+                updateLockout(plant, JsonUtil.asBool(p.get("water_lockout")));
+            }
+        }
+
+        if (body.get("waterings") instanceof List) {
+            for (Map<String, Object> w : (List<Map<String, Object>>) body.get("waterings")) {
+                saveWatering(deviceId, w);
             }
         }
 
         ctx.status(201).json(Map.of("ok", true));
     }
 
-    // Se a bomba ligou mas, ao longo de várias leituras seguidas, a umidade
-    // não mostra sinal de subir, pode ser reservatório vazio/mangueira entupida.
-    private static void checkPumpEffectiveness(Map<String, Object> plant) {
-        long plantId = JsonUtil.asLong(plant.get("id"));
-        List<Map<String, Object>> recent = Database.queryAll(
-            "SELECT moisture_pct, pump_active, ts FROM readings WHERE plant_id = ? ORDER BY ts DESC LIMIT 6", plantId);
-
-        boolean allPumping = recent.size() >= 6 && recent.stream()
-            .allMatch(r -> JsonUtil.asInt(r.get("pump_active")) != null && JsonUtil.asInt(r.get("pump_active")) == 1);
-
-        boolean notRising = false;
-        if (recent.size() >= 6) {
-            Double first = JsonUtil.asDouble(recent.get(0).get("moisture_pct"));
-            Double last = JsonUtil.asDouble(recent.get(5).get("moisture_pct"));
-            if (first != null && last != null) notRising = first <= last + 2;
+    // O dispositivo só esvazia a fila de regas depois de um 201, então a mesma rega pode
+    // chegar duas vezes (resposta perdida); o uid garante que ela seja gravada uma vez só.
+    /** Leituras que o ESP32 guardou enquanto não alcançava este servidor. */
+    @SuppressWarnings("unchecked")
+    private static void handleHistory(Context ctx) {
+        Map<String, Object> body = ctx.bodyAsClass(Map.class);
+        if (!(body.get("device_id") instanceof String deviceId) || !(body.get("samples") instanceof List)) {
+            ctx.status(400).json(Map.of("error", "device_id e samples[] são obrigatórios"));
+            return;
         }
-
-        if (allPumping && notRising) {
-            String plantName = (String) plant.get("name");
-            String message = "A bomba de \"" + plantName + "\" está ativa há várias leituras mas a umidade não sobe. Verifique reservatório e mangueira.";
-
-            Map<String, Object> already = Database.queryOne(
-                "SELECT 1 as one FROM events WHERE plant_id = ? AND type = 'pump_ineffective' AND datetime(ts) >= datetime('now', '-1 hours')",
-                plantId);
-            if (already == null) {
-                Database.update("INSERT INTO events (plant_id, type, message) VALUES (?, 'pump_ineffective', ?)", plantId, message);
-                SocketHub.broadcast("event:new", Map.of("plant_id", plantId, "type", "pump_ineffective", "message", message));
-                NotificationService.notifyAll("Atenção: " + plantName, message, Map.of("plant_id", plantId));
+        for (Map<String, Object> sample : (List<Map<String, Object>>) body.get("samples")) {
+            Integer age = JsonUtil.asInt(sample.get("age_s"));
+            if (age == null || age < 0 || !(sample.get("plants") instanceof List)) continue;
+            String ago = "-" + age + " seconds";
+            for (Map<String, Object> p : (List<Map<String, Object>>) sample.get("plants")) {
+                Map<String, Object> plant = Database.queryOne(
+                    "SELECT * FROM plants WHERE device_id = ? AND channel = ?", deviceId, JsonUtil.asInt(p.get("channel")));
+                if (plant == null) continue;
+                Double moisture = CommandsController.has(plant, "has_soil_sensor") ? JsonUtil.asDouble(p.get("moisture_pct")) : null;
+                Double light = CommandsController.has(plant, "has_light_sensor") ? JsonUtil.asDouble(p.get("light_pct")) : null;
+                if (moisture == null && light == null) continue;
+                // reenvio de um lote que já tinha chegado: as amostras são de 10 em 10 min
+                Database.update(
+                    "INSERT INTO readings (plant_id, moisture_pct, light_pct, ts) SELECT ?, ?, ?, datetime('now', ?) " +
+                    "WHERE NOT EXISTS (SELECT 1 FROM readings WHERE plant_id = ? " +
+                    "AND ts BETWEEN datetime('now', ?, '-120 seconds') AND datetime('now', ?, '+120 seconds'))",
+                    plant.get("id"), moisture, light, ago, plant.get("id"), ago, ago);
             }
         }
+        ctx.status(201).json(Map.of("ok", true));
+    }
+
+    private static void saveWatering(String deviceId, Map<String, Object> w) {
+        Integer channel = JsonUtil.asInt(w.get("channel"));
+        if (channel == null || !(w.get("uid") instanceof String uid)) return;
+        Map<String, Object> plant = Database.queryOne(
+            "SELECT id FROM plants WHERE device_id = ? AND channel = ?", deviceId, channel);
+        if (plant == null) return;
+        long plantId = JsonUtil.asLong(plant.get("id"));
+        if (Database.queryOne("SELECT id FROM waterings WHERE plant_id = ? AND uid = ?", plantId, uid) != null) return;
+
+        Integer age = JsonUtil.asInt(w.get("age_s"));
+        String reason = "manual".equals(w.get("reason")) || "schedule".equals(w.get("reason")) ? (String) w.get("reason") : "auto";
+        Database.update(
+            "INSERT INTO waterings (plant_id, uid, reason, duration_s, moisture_before, moisture_after, ts) " +
+            "VALUES (?, ?, ?, ?, ?, ?, datetime('now', ?))",
+            plantId, uid, reason, JsonUtil.asDouble(w.get("duration_s")),
+            JsonUtil.asDouble(w.get("moisture_before")), JsonUtil.asDouble(w.get("moisture_after")),
+            "-" + Math.max(0, age == null ? 0 : age) + " seconds");
+        SocketHub.broadcast("watering:new", Map.of("plant_id", plantId));
+    }
+
+    // Quem detecta que a umidade não sobe é o ESP32 (PUMP_MAX_FAILED_CYCLES regas sem efeito);
+    // aqui só avisamos uma vez, quando a rega automática passa a ficar suspensa.
+    private static void updateLockout(Map<String, Object> plant, boolean lockout) {
+        boolean before = JsonUtil.asInt(plant.get("water_lockout")) == 1;
+        if (before == lockout) return;
+        long plantId = JsonUtil.asLong(plant.get("id"));
+        Database.update("UPDATE plants SET water_lockout = ? WHERE id = ?", lockout ? 1 : 0, plantId);
+        SocketHub.broadcast("plant:lockout", Map.of("plant_id", plantId, "water_lockout", lockout));
+        if (!lockout) return;
+
+        String plantName = (String) plant.get("name");
+        String message = "A rega automática de \"" + plantName + "\" foi suspensa: a bomba ligou várias vezes e a umidade não subiu. "
+            + "Verifique reservatório e mangueira e use \"Regar agora\" para reativar.";
+        Database.update("INSERT INTO events (plant_id, type, message) VALUES (?, 'pump_ineffective', ?)", plantId, message);
+        SocketHub.broadcast("event:new", Map.of("plant_id", plantId, "type", "pump_ineffective", "message", message));
+        NotificationService.notifyAll("Atenção: " + plantName, message, Map.of("plant_id", plantId));
     }
 
     private static void handlePhoto(Context ctx) {

@@ -13,6 +13,7 @@ e manda notificações para o celular.
   periódicas das plantas.
 - `backend` — servidor Java (Javalin) que recebe os dados, guarda histórico
   (SQLite), analisa as fotos e envia notificações push.
+- `deploy` — serviços do Linux: o backend e a rede Wi-Fi de emergência.
 - `frontend` — dashboard web (PWA) instalável no celular.
 - `doc` — documentação para humanos: visão geral, lista de compras, guia de
   instalação, uso do dashboard, solução de problemas e FAQ. Comece por

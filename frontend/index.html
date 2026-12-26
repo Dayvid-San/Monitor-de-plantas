@@ -15,20 +15,18 @@
     <div class="topbar-actions">
       <span id="connection-status" class="status status--offline">conectando…</span>
       <button id="btn-notifications" class="btn btn--ghost">Ativar notificações</button>
-      <button id="btn-new-plant" class="btn btn--primary">+ Nova planta</button>
+      <button id="btn-new-plant" class="btn btn--primary">+ Novo vaso</button>
     </div>
   </header>
 
   <section id="new-plant-panel" class="panel" hidden>
-    <h2>Cadastrar planta</h2>
+    <h2>Cadastrar vaso</h2>
     <form id="new-plant-form" class="form-grid">
       <label>Nome<input name="name" required placeholder="Samambaia da sala" /></label>
       <label>Espécie<input name="species" placeholder="Nephrolepis exaltata" /></label>
       <label>Device ID (ESP32)<input name="device_id" required placeholder="esp32-node-1" /></label>
       <label>Canal<input name="channel" type="number" min="0" required placeholder="0" /></label>
-      <label>Umidade mín. (%)<input name="moisture_min" type="number" min="0" max="100" value="30" /></label>
-      <label>Umidade máx. (%)<input name="moisture_max" type="number" min="0" max="100" value="60" /></label>
-      <label class="checkbox"><input name="auto_water" type="checkbox" checked /> Rega automática</label>
+      <div class="needs-fields"></div>
       <div class="form-actions">
         <button type="submit" class="btn btn--primary">Salvar</button>
         <button type="button" id="btn-cancel-new-plant" class="btn btn--ghost">Cancelar</button>
@@ -38,10 +36,141 @@
 
   <main id="plants-grid" class="plants-grid">
     <p id="empty-state" class="empty-state" hidden>
-      Nenhuma planta cadastrada ainda. Clique em "+ Nova planta" para começar
-      — ou rode <code>npm run simulate</code> no backend para testar com dados falsos.
+      Nenhum vaso cadastrado ainda. Clique em "+ Novo vaso" para começar
+      — ou rode <code>java -jar target/plant-monitor-backend.jar simulate</code> no backend para testar com dados falsos.
     </p>
   </main>
+
+  <dialog id="needs-dialog" class="dialog">
+    <form id="needs-form" class="form-grid">
+      <h2 class="dialog__title"></h2>
+      <div class="needs-fields"></div>
+      <p class="form-error" role="alert" hidden></p>
+      <div class="form-actions">
+        <button type="submit" class="btn btn--primary">Salvar</button>
+        <button type="button" class="btn btn--ghost dialog__close">Fechar</button>
+      </div>
+    </form>
+    <section class="calibration">
+      <h3>Calibrar sensores</h3>
+      <p class="hint">Antes, salve este vaso com rega “Só quando eu mandar” e lâmpada “Apagada”, para a bomba não ligar com o sensor fora da terra. Deixe o sensor na condição indicada, espere 2 minutos e toque no botão. Faça os dois pontos de cada sensor.</p>
+      <div class="calibration__row" data-needs="has_soil_sensor"><span>Umidade</span>
+        <button type="button" class="btn btn--ghost" data-point="dry">Seco ao ar</button>
+        <button type="button" class="btn btn--ghost" data-point="wet">Na água</button>
+      </div>
+      <div class="calibration__row" data-needs="has_light_sensor"><span>Luz</span>
+        <button type="button" class="btn btn--ghost" data-point="dark">No escuro</button>
+        <button type="button" class="btn btn--ghost" data-point="bright">Sol forte</button>
+      </div>
+      <p class="calibration__status hint" role="status"></p>
+    </section>
+  </dialog>
+
+  <!-- Cada grupo .pot__* só aparece se o vaso tem o equipamento (classes has_* no svg) -->
+  <template id="pot-template">
+    <svg class="pot" viewBox="0 0 200 160" aria-hidden="true">
+      <g class="pot__lamp">
+        <path class="pot__glow" d="M92 30h40l22 66H70z" />
+        <path d="M176 150V22h-64" fill="none" stroke="#78909c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="M92 30l8-10h24l8 10z" fill="#546e7a" />
+      </g>
+      <g class="pot__pump">
+        <rect x="8" y="112" width="34" height="38" rx="4" fill="#90caf9" stroke="#1565c0" stroke-width="2" />
+        <path d="M25 126V84q0-10 10-10h33q9 0 9 9v9" fill="none" stroke="#1565c0" stroke-width="4" stroke-linecap="round" />
+      </g>
+      <g fill="#43a047">
+        <path d="M100 98C98 74 92 60 74 50c0 20 8 36 26 48z" />
+        <path d="M101 98c2-26 10-40 28-48 0 20-8 38-28 48z" fill="#2e7d32" />
+        <path d="M100 98c-6-22-4-40 2-54 8 16 8 34-2 54z" fill="#66bb6a" />
+      </g>
+      <path d="M66 102h68l-9 48H75z" fill="#c1693c" />
+      <rect x="60" y="92" width="80" height="13" rx="4" fill="#d9824f" />
+      <g class="pot__soil">
+        <rect x="112" y="78" width="10" height="17" rx="2" fill="#263238" />
+        <path d="M117 78q2-16 20-12" fill="none" stroke="#263238" stroke-width="2" />
+      </g>
+      <g class="pot__light">
+        <circle cx="146" cy="99" r="7" fill="#fdd835" stroke="#5d4037" stroke-width="2" />
+        <path d="M143 97q3 5 6 0" fill="none" stroke="#5d4037" stroke-width="1.5" />
+      </g>
+      <g class="pot__camera">
+        <rect x="14" y="26" width="30" height="21" rx="4" fill="#455a64" />
+        <circle cx="29" cy="37" r="6" fill="#b3e5fc" stroke="#263238" stroke-width="2" />
+      </g>
+    </svg>
+  </template>
+
+  <!-- data-needs / data-when: só aparece com o equipamento / no modo indicado (ver syncNeedsForm em app.js) -->
+  <template id="needs-fields-template">
+    <fieldset class="equipment span-all">
+      <legend>O que este vaso tem</legend>
+      <div class="equipment__pot"></div>
+      <div class="equipment__list">
+        <div class="equipment__row" role="radiogroup" aria-label="Sensor de umidade">
+          <span>Sensor de umidade</span>
+          <label><input type="radio" name="has_soil_sensor" value="1" checked /> Tem</label>
+          <label><input type="radio" name="has_soil_sensor" value="0" /> Não tem</label>
+        </div>
+        <div class="equipment__row" role="radiogroup" aria-label="Bomba de água">
+          <span>Bomba de água</span>
+          <label><input type="radio" name="has_pump" value="1" checked /> Tem</label>
+          <label><input type="radio" name="has_pump" value="0" /> Não tem</label>
+        </div>
+        <div class="equipment__row" role="radiogroup" aria-label="Sensor de luz">
+          <span>Sensor de luz</span>
+          <label><input type="radio" name="has_light_sensor" value="1" /> Tem</label>
+          <label><input type="radio" name="has_light_sensor" value="0" checked /> Não tem</label>
+        </div>
+        <div class="equipment__row" role="radiogroup" aria-label="Lâmpada">
+          <span>Lâmpada</span>
+          <label><input type="radio" name="has_lamp" value="1" /> Tem</label>
+          <label><input type="radio" name="has_lamp" value="0" checked /> Não tem</label>
+        </div>
+        <div class="equipment__row" role="radiogroup" aria-label="Câmera">
+          <span>Câmera</span>
+          <label><input type="radio" name="has_camera" value="1" /> Tem</label>
+          <label><input type="radio" name="has_camera" value="0" checked /> Não tem</label>
+        </div>
+      </div>
+    </fieldset>
+
+    <label class="span-all">Tipo de planta
+      <select name="profile"><option value="">Escolha para preencher um ponto de partida</option></select>
+    </label>
+
+    <fieldset class="form-grid span-all" data-needs="has_soil_sensor has_pump">
+      <legend>Água</legend>
+      <label class="span-all" data-needs="has_pump">Quando regar
+        <select name="water_mode">
+          <option value="moisture" data-requires="has_soil_sensor">Quando a terra secar</option>
+          <option value="schedule">Em horário fixo</option>
+          <option value="manual">Só quando eu mandar</option>
+        </select>
+      </label>
+      <label data-needs="has_soil_sensor">Umidade mín. (%)<input name="moisture_min" type="number" min="0" max="100" value="30" required /></label>
+      <label data-needs="has_soil_sensor">Umidade máx. (%)<input name="moisture_max" type="number" min="0" max="100" value="60" required /></label>
+      <label data-needs="has_pump" data-when="water_mode:schedule">A cada quantos dias<input name="water_every_days" type="number" min="1" max="60" value="1" required /></label>
+      <label data-needs="has_pump" data-when="water_mode:schedule">Horário<input name="water_time" type="time" value="08:00" required /></label>
+      <label data-needs="has_pump" data-when="water_mode:schedule">Segundo horário (opcional)<input name="water_time2" type="time" /></label>
+      <label data-needs="has_pump" data-when="water_mode:schedule">Duração (segundos)<input name="water_seconds" type="number" min="1" max="60" value="5" required /></label>
+      <p class="hint span-all" data-needs="has_pump" data-when="water_mode:schedule">A bomba respeita o tempo máximo gravado no ESP32 (8 segundos, se você não mudou). Com sensor de umidade, a rega é pulada se a terra já estiver no máximo.</p>
+    </fieldset>
+
+    <fieldset class="form-grid span-all" data-needs="has_lamp">
+      <legend>Luz</legend>
+      <label class="span-all">Lâmpada
+        <select name="lamp_mode">
+          <option value="auto" data-requires="has_light_sensor">Acende quando falta luz</option>
+          <option value="schedule">Acesa em horário fixo</option>
+          <option value="on">Acesa agora</option>
+          <option value="off">Apagada</option>
+        </select>
+      </label>
+      <label data-when="lamp_mode:auto">Luz mín. (%)<input name="light_min" type="number" min="0" max="100" value="40" required /></label>
+      <label data-when="lamp_mode:auto,schedule">A partir de<input name="light_start" type="time" value="07:00" required /></label>
+      <label data-when="lamp_mode:auto,schedule">Até<input name="light_end" type="time" value="19:00" required /></label>
+    </fieldset>
+  </template>
 
   <template id="plant-card-template">
     <article class="plant-card">
@@ -55,11 +184,11 @@
 
       <div class="plant-card__photo">
         <img alt="Última foto da planta" hidden />
-        <span class="no-photo">Sem foto ainda</span>
+        <div class="plant-card__pot"></div>
       </div>
 
       <div class="stats-grid">
-        <div class="stat">
+        <div class="stat" data-needs="has_soil_sensor">
           <span class="stat__label">Umidade do solo</span>
           <span class="stat__value stat__moisture">--%</span>
         </div>
@@ -71,23 +200,41 @@
           <span class="stat__label">Umidade do ar</span>
           <span class="stat__value stat__humidity">--%</span>
         </div>
-        <div class="stat">
+        <div class="stat" data-needs="has_light_sensor">
           <span class="stat__label">Luz</span>
           <span class="stat__value stat__light">--%</span>
         </div>
+        <div class="stat" data-needs="has_lamp">
+          <span class="stat__label">Lâmpada</span>
+          <span class="stat__value stat__lamp">--</span>
+        </div>
       </div>
 
-      <canvas class="plant-card__chart" height="120"></canvas>
+      <p class="lockout" role="alert" hidden>Rega automática suspensa: a umidade não subiu. Verifique reservatório e mangueira e toque em “Regar agora”.</p>
+
+      <p class="thirsty" role="status" hidden>A terra está seca. Regue esta planta.</p>
+
+      <div class="plant-card__chart-box" data-needs="has_soil_sensor"><canvas class="plant-card__chart" height="120"></canvas></div>
+
+      <section class="waterings" data-needs="has_pump">
+        <h4>Regas <span class="waterings__mode"></span></h4>
+        <ul class="waterings__list"></ul>
+      </section>
 
       <p class="plant-card__updated">Sem leituras ainda</p>
 
       <footer class="plant-card__actions">
-        <button class="btn btn--primary btn-water">💧 Regar agora</button>
-        <label class="switch">
-          <input type="checkbox" class="toggle-auto-water" />
-          <span>Auto</span>
+        <button class="btn btn--primary btn-water" data-needs="has_pump">💧 Regar agora</button>
+        <label class="switch" data-needs="has_lamp">
+          <span>💡 Lâmpada</span>
+          <select class="lamp-mode">
+            <option value="auto" data-requires="has_light_sensor">Quando falta luz</option>
+            <option value="schedule">Em horário fixo</option>
+            <option value="on">Acesa</option>
+            <option value="off">Apagada</option>
+          </select>
         </label>
-        <button class="btn btn--ghost btn-edit">Limiares</button>
+        <button class="btn btn--ghost btn-edit">Ajustar</button>
         <button class="btn btn--danger btn-delete">Remover</button>
       </footer>
     </article>

@@ -14,7 +14,7 @@ dashboard não baterem exatamente com os configurados no ESP32.
 
 ## A bomba ligou, mas a terra continua seca
 
-Isso gera uma notificação automática ("bomba ativa mas a umidade não sobe").
+Depois de 3 regas sem efeito, isso gera uma notificação automática ("rega automática suspensa").
 Causas comuns:
 
 - Reservatório de água vazio.
@@ -27,7 +27,7 @@ Causas comuns:
 
 Depois de 3 regas automáticas seguidas sem a umidade voltar a ficar acima do mínimo,
 o nó **suspende a rega automática daquela planta** (para a bomba não rodar a seco) e
-registra isso no log serial. Verifique o reservatório e a mangueira e toque em
+avisa no card da planta e por notificação. Verifique o reservatório e a mangueira e toque em
 **Regar agora** no dashboard: isso reabilita a rega automática. Ela também volta
 sozinha quando a umidade se recupera, ou se o ESP32 for reiniciado.
 

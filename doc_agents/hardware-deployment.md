@@ -14,13 +14,14 @@ Este arquivo complementa esses dois com o que um agente precisa saber para *toma
 - Sensores de umidade capacitivos: pinos **ADC1** apenas (ex. GPIO36/GPIO39 nos dois primeiros canais do exemplo) — ADC2 não pode ser lido com Wi-Fi ativo no ESP32.
 - Relés das bombas: GPIOs digitais quaisquer (exemplo usa GPIO25/GPIO26).
 - DHT22 (temperatura/umidade do ar, compartilhado entre as plantas do nó): GPIO4, com pull-up de 10kΩ entre dados e VCC.
-- LDR (luminosidade, compartilhado): GPIO34, com divisor resistivo de 10kΩ.
+- LDR (luminosidade, um por planta): GPIO34/GPIO35, cada um com divisor resistivo de 10kΩ. Plantas podem dividir um LDR repetindo o `light_adc_channel`.
+- Relés das lâmpadas: exemplo usa GPIO18/GPIO19.
 
 Esses valores são só o exemplo em `plant_config.example.h` — o arquivo real (`plant_config.h`, gitignored) pode divergir por instalação. Ao investigar um bug de leitura, sempre confirme a pinagem no `plant_config.h` local, não assuma o exemplo.
 
 ## Calibração do sensor de umidade
 
-`SOIL_RAW_DRY`/`SOIL_RAW_WET` em `plant_config.h` são leituras brutas de ADC (0–4095) medidas manualmente: sensor seco ao ar vs. sensor em água. Sem recalibrar por sensor físico, a porcentagem reportada pode ficar sistematicamente errada — isso é esperado ser feito na instalação, não é um bug de firmware.
+A calibração normal é feita por planta no dashboard (**Ajustar**) e tem prioridade. `.soil_raw_dry`/`.soil_raw_wet` em `plant_config.h` são só o valor inicial: leituras brutas de ADC (0–4095) medidas manualmente: sensor seco ao ar vs. sensor em água. Sem recalibrar por sensor físico, a porcentagem reportada pode ficar sistematicamente errada — isso é esperado ser feito na instalação, não é um bug de firmware.
 
 ## ESP32-CAM (AI-Thinker) — particularidades de gravação
 
@@ -46,4 +47,4 @@ O backend roda sempre ligado num computador/Raspberry Pi já existente em casa �
 
 ## Escalando para mais plantas
 
-Um nó ESP32 aguenta até **5** canais: há 6 pinos ADC1 úteis num devkit (36, 39, 34, 35, 32, 33) e o LDR consome um deles; os relés precisam de GPIOs livres que não sejam de boot (evite 0, 2, 5, 12, 15). Para mais plantas, a orientação do projeto é somar um **segundo nó ESP32** com outro `device_id` (não expandir um nó além da contagem de pinos disponíveis) — o backend já é multi-dispositivo por design (`plants.device_id`), não precisa de mudança de código para isso.
+Um nó ESP32 aguenta **3** plantas com umidade e luz próprias, ou até **5** dividindo um LDR: há 6 pinos ADC1 úteis num devkit (36, 39, 34, 35, 32, 33); os relés precisam de GPIOs livres que não sejam de boot (evite 0, 2, 5, 12, 15). Para mais plantas, a orientação do projeto é somar um **segundo nó ESP32** com outro `device_id` (não expandir um nó além da contagem de pinos disponíveis) — o backend já é multi-dispositivo por design (`plants.device_id`), não precisa de mudança de código para isso.

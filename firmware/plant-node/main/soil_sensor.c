@@ -11,6 +11,7 @@ static bool s_channel_configured[SOC_ADC_CHANNEL_NUM] = { 0 };
 
 static esp_err_t ensure_channel_configured(adc_channel_t channel)
 {
+    if ((int)channel < 0) return ESP_OK; // NO_SENSOR
     if (s_channel_configured[channel]) return ESP_OK;
 
     adc_oneshot_chan_cfg_t chan_cfg = {
@@ -35,41 +36,34 @@ esp_err_t soil_sensor_init(void)
 
     for (size_t i = 0; i < PLANT_CHANNEL_COUNT; i++) {
         ESP_ERROR_CHECK(ensure_channel_configured(PLANT_CHANNELS[i].soil_adc_channel));
+        ESP_ERROR_CHECK(ensure_channel_configured(PLANT_CHANNELS[i].light_adc_channel));
     }
-    ESP_ERROR_CHECK(ensure_channel_configured(LDR_ADC_CHANNEL));
     return ESP_OK;
 }
 
-static int clamp_pct(int value)
+#define ADC_SAMPLES 8 // média: o ADC do ESP32 oscila bastante de uma leitura para outra
+
+int sensor_read_raw(adc_channel_t channel)
 {
-    if (value < 0) return 0;
-    if (value > 100) return 100;
-    return value;
+    if ((int)channel < 0) return -1; // NO_SENSOR
+    int sum = 0;
+    for (int i = 0; i < ADC_SAMPLES; i++) {
+        int raw = 0;
+        esp_err_t err = adc_oneshot_read(s_adc1_handle, channel, &raw);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "Falha ao ler canal ADC %d: %s", channel, esp_err_to_name(err));
+            return -1;
+        }
+        sum += raw;
+    }
+    return sum / ADC_SAMPLES;
 }
 
-int soil_sensor_read_pct(adc_channel_t channel)
+int sensor_raw_to_pct(int raw, int raw_0, int raw_100)
 {
-    int raw = 0;
-    esp_err_t err = adc_oneshot_read(s_adc1_handle, channel, &raw);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Falha ao ler canal ADC %d: %s", channel, esp_err_to_name(err));
-        return -1;
-    }
-
-    // Sensor capacitivo: leitura bruta MAIOR = mais seco, MENOR = mais úmido.
-    int pct = ((SOIL_RAW_DRY - raw) * 100) / (SOIL_RAW_DRY - SOIL_RAW_WET);
-    return clamp_pct(pct);
-}
-
-int light_sensor_read_pct(void)
-{
-    int raw = 0;
-    esp_err_t err = adc_oneshot_read(s_adc1_handle, LDR_ADC_CHANNEL, &raw);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "Falha ao ler LDR: %s", esp_err_to_name(err));
-        return -1;
-    }
-    // Indicador relativo (0-100); a relação com luminosidade real depende de
-    // como o divisor resistivo do LDR foi montado (calibrar se necessário).
-    return clamp_pct((raw * 100) / 4095);
+    if (raw < 0 || raw_0 == raw_100) return -1;
+    int pct = ((raw - raw_0) * 100) / (raw_100 - raw_0);
+    if (pct < 0) return 0;
+    if (pct > 100) return 100;
+    return pct;
 }

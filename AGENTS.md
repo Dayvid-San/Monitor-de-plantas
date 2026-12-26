@@ -7,6 +7,8 @@ Para comandos de build/run rápidos e as decisões de arquitetura que atravessam
 Este arquivo aponta para o contexto certo por área — carregue **apenas o(s) arquivo(s) relevante(s)** para a tarefa em mãos, não todos:
 
 - [`doc_agents/backend.md`](doc_agents/backend.md) — API HTTP, SQLite, análise de fotos, notificações push, agendador. Tarefas em `backend/`.
+- [`doc/acesso-de-fora.md`](doc/acesso-de-fora.md) — contrato entre `FamilyAppLink` e o módulo da horta na API do app da família (outro repositório).
+- [`doc/sem-energia-ou-internet.md`](doc/sem-energia-ou-internet.md) — redes de emergência do computador (`deploy/horta-wifi.sh`) e do ESP32 (`local_panel.c`).
 - [`doc_agents/firmware-plant-node.md`](doc_agents/firmware-plant-node.md) — firmware ESP-IDF (C) do ESP32 que lê sensores e controla as bombas. Tarefas em `firmware/plant-node/`.
 - [`doc_agents/firmware-plant-cam.md`](doc_agents/firmware-plant-cam.md) — firmware ESP-IDF (C) do ESP32-CAM que fotografa as plantas. Tarefas em `firmware/plant-cam/`.
 - [`doc_agents/frontend.md`](doc_agents/frontend.md) — dashboard PWA (HTML/CSS/JS puro, sem build). Tarefas em `frontend/`.

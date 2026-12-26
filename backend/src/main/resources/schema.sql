@@ -6,7 +6,29 @@ CREATE TABLE IF NOT EXISTS plants (
   channel INTEGER NOT NULL,
   moisture_min INTEGER NOT NULL DEFAULT 30,
   moisture_max INTEGER NOT NULL DEFAULT 70,
-  auto_water INTEGER NOT NULL DEFAULT 1,
+  has_soil_sensor INTEGER NOT NULL DEFAULT 1,
+  has_pump INTEGER NOT NULL DEFAULT 1,
+  has_light_sensor INTEGER NOT NULL DEFAULT 1,
+  has_lamp INTEGER NOT NULL DEFAULT 0,
+  has_camera INTEGER NOT NULL DEFAULT 1,
+  water_mode TEXT NOT NULL DEFAULT 'moisture',
+  water_time_min INTEGER NOT NULL DEFAULT 480,
+  water_time2_min INTEGER,
+  water_every_days INTEGER NOT NULL DEFAULT 1,
+  water_seconds INTEGER NOT NULL DEFAULT 5,
+  water_since INTEGER NOT NULL DEFAULT 0,
+  water_start_day INTEGER NOT NULL DEFAULT 0,
+  light_min INTEGER NOT NULL DEFAULT 40,
+  light_start_min INTEGER NOT NULL DEFAULT 420,
+  light_end_min INTEGER NOT NULL DEFAULT 1140,
+  lamp_mode TEXT NOT NULL DEFAULT 'off',
+  lamp_mode_at TEXT,
+  lamp_return_mode TEXT NOT NULL DEFAULT 'off',
+  soil_raw_dry INTEGER,
+  soil_raw_wet INTEGER,
+  light_raw_dark INTEGER,
+  light_raw_bright INTEGER,
+  water_lockout INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   UNIQUE(device_id, channel)
 );
@@ -19,9 +41,25 @@ CREATE TABLE IF NOT EXISTS readings (
   humidity_pct REAL,
   light_pct REAL,
   pump_active INTEGER NOT NULL DEFAULT 0,
+  soil_raw INTEGER,
+  light_raw INTEGER,
+  lamp_on INTEGER NOT NULL DEFAULT 0,
   ts TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_readings_plant_ts ON readings(plant_id, ts);
+
+CREATE TABLE IF NOT EXISTS waterings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  plant_id INTEGER NOT NULL REFERENCES plants(id) ON DELETE CASCADE,
+  uid TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  duration_s REAL,
+  moisture_before REAL,
+  moisture_after REAL,
+  ts TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(plant_id, uid)
+);
+CREATE INDEX IF NOT EXISTS idx_waterings_plant_ts ON waterings(plant_id, ts);
 
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

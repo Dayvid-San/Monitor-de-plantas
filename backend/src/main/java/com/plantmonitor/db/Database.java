@@ -54,6 +54,7 @@ public class Database {
                 st.execute("PRAGMA foreign_keys=ON");
             }
             applySchema();
+            addMissingColumns();
         } catch (SQLException e) {
             throw new RuntimeException("Falha ao abrir o banco de dados", e);
         }
@@ -84,6 +85,50 @@ public class Database {
                 st.execute("ALTER TABLE plants ADD COLUMN camera_id TEXT");
             } catch (SQLException e) {
                 if (e.getMessage() == null || !e.getMessage().contains("duplicate column")) throw e;
+            }
+        }
+    }
+
+    // CREATE TABLE IF NOT EXISTS não altera tabelas já criadas: bancos de versões
+    // anteriores recebem aqui as colunas novas (mesma definição do schema.sql).
+    private static final String[][] ADDED_COLUMNS = {
+        {"plants", "has_soil_sensor", "INTEGER NOT NULL DEFAULT 1"},
+        {"plants", "has_pump", "INTEGER NOT NULL DEFAULT 1"},
+        {"plants", "has_light_sensor", "INTEGER NOT NULL DEFAULT 1"},
+        {"plants", "has_lamp", "INTEGER NOT NULL DEFAULT 0"},
+        {"plants", "has_camera", "INTEGER NOT NULL DEFAULT 1"},
+        {"plants", "water_mode", "TEXT NOT NULL DEFAULT 'moisture'"},
+        {"plants", "water_time_min", "INTEGER NOT NULL DEFAULT 480"},
+        {"plants", "water_time2_min", "INTEGER"},
+        {"plants", "water_every_days", "INTEGER NOT NULL DEFAULT 1"},
+        {"plants", "water_seconds", "INTEGER NOT NULL DEFAULT 5"},
+        {"plants", "water_since", "INTEGER NOT NULL DEFAULT 0"},
+        {"plants", "water_start_day", "INTEGER NOT NULL DEFAULT 0"},
+        {"plants", "light_min", "INTEGER NOT NULL DEFAULT 40"},
+        {"plants", "light_start_min", "INTEGER NOT NULL DEFAULT 420"},
+        {"plants", "light_end_min", "INTEGER NOT NULL DEFAULT 1140"},
+        {"plants", "lamp_mode", "TEXT NOT NULL DEFAULT 'off'"},
+        {"plants", "lamp_mode_at", "TEXT"},
+        {"plants", "lamp_return_mode", "TEXT NOT NULL DEFAULT 'off'"},
+        {"plants", "soil_raw_dry", "INTEGER"},
+        {"plants", "soil_raw_wet", "INTEGER"},
+        {"plants", "light_raw_dark", "INTEGER"},
+        {"plants", "light_raw_bright", "INTEGER"},
+        {"plants", "water_lockout", "INTEGER NOT NULL DEFAULT 0"},
+        {"readings", "soil_raw", "INTEGER"},
+        {"readings", "light_raw", "INTEGER"},
+        {"readings", "lamp_on", "INTEGER NOT NULL DEFAULT 0"},
+    };
+
+    private static void addMissingColumns() throws SQLException {
+        for (String[] c : ADDED_COLUMNS) {
+            boolean exists = queryAll("PRAGMA table_info(" + c[0] + ")").stream()
+                .anyMatch(row -> c[1].equals(row.get("name")));
+            if (exists) continue;
+            try (Statement st = connection.createStatement()) {
+                st.execute("ALTER TABLE " + c[0] + " ADD COLUMN " + c[1] + " " + c[2]);
+                // water_mode substituiu a coluna auto_water
+                if (c[1].equals("water_mode")) st.execute("UPDATE plants SET water_mode = 'manual' WHERE auto_water = 0");
             }
         }
     }

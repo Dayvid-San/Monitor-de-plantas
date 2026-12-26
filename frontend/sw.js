@@ -1,4 +1,4 @@
-const CACHE_NAME = 'plant-monitor-shell-v1';
+const CACHE_NAME = 'plant-monitor-shell-v2';
 const SHELL_FILES = ['/', '/index.html', '/style.css', '/app.js', '/manifest.json'];
 
 self.addEventListener('install', (event) => {
