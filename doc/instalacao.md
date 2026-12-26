@@ -144,12 +144,12 @@ cd backend
 java -jar target/plant-monitor-backend.jar simulate
 ```
 
-Esse modo só finge as leituras. Para testar o programa do ESP32 de verdade, use o
-[simulador com Docker](simulador.md).
-
 Isso cria duas plantas de teste e começa a enviar leituras falsas a cada
 poucos segundos — abra o dashboard e veja os números e os gráficos mudando
 ao vivo, exatamente como aconteceria com o ESP32 de verdade.
+
+Esse modo só finge as leituras. Para testar o programa do ESP32 de verdade, use o
+[simulador com Docker](simulador.md).
 
 ---
 
