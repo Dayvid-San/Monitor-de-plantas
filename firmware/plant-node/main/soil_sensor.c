@@ -7,7 +7,7 @@
 
 static const char *TAG = "soil_sensor";
 static adc_oneshot_unit_handle_t s_adc1_handle = NULL;
-static bool s_channel_configured[SOC_ADC_CHANNEL_NUM] = { 0 };
+static bool s_channel_configured[SOC_ADC_MAX_CHANNEL_NUM] = { 0 };
 
 static esp_err_t ensure_channel_configured(adc_channel_t channel)
 {
